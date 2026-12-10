@@ -1,2 +1,29 @@
-# higa-resultados-android2
-higa resultados
+# HIGA Resultados (Android)
+
+App para consultar resultados de laboratorio en la intranet del HIGA a partir de una lista de DNI.
+
+## Cómo se usa
+1. **Acceso HIGA**: guardar usuario y contraseña (quedan cifrados en el celular).
+2. Pegar los DNI, uno por línea. Las fechas vienen por defecto: últimos dos meses.
+3. **Iniciar consultas**: la app busca cada DNI, abre cada orden, toca PDF y lee el informe.
+4. Al terminar se abre el correo con `resultados_higa.csv` adjunto.
+5. **Ver resultados descargados** abre el CSV en una app de planillas.
+
+Al abrir y al cerrar la app se borra todo lo descargado (PDF, CSV, diagnósticos).
+
+## Archivos del código (`higa/app/src/main/java/com/higa/resultados/`)
+| Archivo | Qué hace |
+|---|---|
+| `MainActivity.kt` | Pantalla, botones, consulta automática, descargas, mail y limpieza |
+| `LectorInforme.kt` | Lee el texto de un informe y saca cada determinación (CD4, carga viral, etc.) |
+| `ArchivoResultados.kt` | Arma y guarda `resultados_higa.csv` en Descargas |
+| `ScriptsWeb.kt` | Los pequeños programas que completan formularios y tocan botones en la página del HIGA |
+| `CredentialVault.kt` | Guarda usuario y contraseña cifrados |
+
+## Compilar
+```
+cd higa && ./gradlew assembleDebug
+```
+La APK queda en `higa/app/build/outputs/apk/debug/app-debug.apk`.
+
+No subir nunca credenciales, PDF ni CSV con datos de pacientes a este repositorio (es público).

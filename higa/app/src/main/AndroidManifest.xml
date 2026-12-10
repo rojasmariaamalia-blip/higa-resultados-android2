@@ -1,9 +1,26 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
     <uses-permission android:name="android.permission.INTERNET" />
-    <application android:allowBackup="true" android:label="HIGA Resultados" android:theme="@style/AppTheme" android:usesCleartextTraffic="true">
-        <activity android:name=".MainActivity" android:exported="true">
+
+    <!--
+        allowBackup="false": la app maneja datos de pacientes y credenciales,
+        así que no se copian a las copias de seguridad de Google.
+        usesCleartextTraffic="true": la intranet del HIGA usa http.
+    -->
+    <application
+        android:allowBackup="false"
+        android:label="HIGA Resultados"
+        android:theme="@style/AppTheme"
+        android:usesCleartextTraffic="true">
+
+        <!-- configChanges: al girar el celular no se reinicia la consulta. -->
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:exported="true">
             <intent-filter>
-                <action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
     </application>

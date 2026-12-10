@@ -1,0 +1,266 @@
+package com.higa.resultados
+
+/**
+ * Pequeños programas (JavaScript) que la app ejecuta dentro de las páginas del HIGA
+ * para completar formularios y tocar botones sola.
+ *
+ * Todos devuelven un texto JSON como {"estado": "..."} para que la app sepa qué pasó.
+ */
+object ScriptsWeb {
+
+    /** Convierte un texto en un literal de JavaScript seguro ('...' con comillas escapadas). */
+    private fun js(texto: String): String =
+        "'" + texto
+            .replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace("\n", " ")
+            .replace("\r", " ") + "'"
+
+    // ---------------------------------------------------------------------
+    //  Inicio de sesión
+    // ---------------------------------------------------------------------
+
+    /** Completa usuario y contraseña en la página de login de la intranet (no envía el formulario). */
+    fun completarLogin(usuario: String, clave: String): String = """
+        (function() {
+            var usuario = document.getElementById('user_name');
+            var clave = document.getElementById('user_pass');
+            var ingresar = document.getElementById('btningresar');
+            if (!usuario || !clave || !ingresar) return 'FORMULARIO_NO_ENCONTRADO';
+
+            var form = usuario.form;
+            if (!form || form.action.indexOf('/intranet/higa/index.php') === -1) {
+                return 'FORMULARIO_NO_CORRESPONDE';
+            }
+
+            usuario.value = ${js(usuario)};
+            clave.value = ${js(clave)};
+            [usuario, clave].forEach(function(e) {
+                e.dispatchEvent(new Event('input', {bubbles: true}));
+                e.dispatchEvent(new Event('change', {bubbles: true}));
+            });
+            return 'CAMPOS_COMPLETADOS';
+        })();
+    """.trimIndent()
+
+    // ---------------------------------------------------------------------
+    //  Búsqueda por DNI
+    // ---------------------------------------------------------------------
+
+    /** Completa DNI y fechas en la búsqueda de resultados y toca "Buscar". */
+    fun buscarDni(documento: String, desde: String, hasta: String): String = """
+        (function() {
+            function poner(campo, valor) {
+                if (!campo) return;
+                var setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+                if (setter && setter.set) setter.set.call(campo, valor); else campo.value = valor;
+                campo.dispatchEvent(new Event('input', {bubbles: true}));
+                campo.dispatchEvent(new Event('change', {bubbles: true}));
+            }
+
+            // Tipo de documento: DNI.
+            var selectorTipo = Array.from(document.querySelectorAll('select')).find(function(s) {
+                return /D\.?N\.?I\.?|DNI/i.test(s.innerText || '');
+            });
+            if (selectorTipo) {
+                var opcion = Array.from(selectorTipo.options).find(function(o) {
+                    return /D\.?N\.?I\.?|DNI/i.test(o.text);
+                });
+                if (opcion) {
+                    selectorTipo.value = opcion.value;
+                    selectorTipo.dispatchEvent(new Event('change', {bubbles: true}));
+                }
+            }
+
+            var campos = Array.from(document.querySelectorAll('input')).filter(function(x) {
+                return x.offsetParent !== null;
+            });
+            function describe(x) { return (x.name || '') + ' ' + (x.id || '') + ' ' + (x.placeholder || ''); }
+
+            var campoDni = campos.find(function(x) { return /dni|document|documento/i.test(describe(x)); }) || campos[0];
+            poner(campoDni, ${js(documento)});
+
+            var campoFechas = campos.filter(function(x) { return /date|fecha/i.test(describe(x)); });
+            var desde = ${js(desde)};
+            var hasta = ${js(hasta)};
+            if (campoFechas[0] && desde) poner(campoFechas[0], desde);
+            if (campoFechas[1] && hasta) poner(campoFechas[1], hasta);
+
+            setTimeout(function() {
+                var buscar = Array.from(document.querySelectorAll('button, input, a')).find(function(x) {
+                    return /buscar/i.test((x.innerText || x.value || '').trim());
+                });
+                if (buscar) buscar.click();
+            }, 700);
+            return 'OK';
+        })();
+    """.trimIndent()
+
+    /** Devuelve la dirección del recuadro (iframe) donde el HIGA muestra la lista del laboratorio. */
+    const val LEER_DIRECCION_LISTA = """
+        (function() {
+            var f = document.getElementById('frame-laboratorio') ||
+                    document.querySelector('iframe[src*="consultaresultado"]') ||
+                    document.querySelector('iframe');
+            return f ? (f.src || '') : '';
+        })();
+    """
+
+    // ---------------------------------------------------------------------
+    //  Lista de órdenes y botón PDF
+    // ---------------------------------------------------------------------
+
+    /** Toca el ícono PDF de la orden número [indice] (0 = la primera) en la lista del paciente. */
+    fun tocarOrden(indice: Int): String = """
+        (function(i) {
+            try {
+                function vis(e) { return !!(e.getClientRects().length); }
+
+                function controles(tr) {
+                    var lista = [];
+                    Array.from(tr.querySelectorAll(
+                        'a, button, img, input[type=image], [onclick], i, span, svg'
+                    )).forEach(function(e) {
+                        if (!vis(e)) return;
+                        var cursor = '';
+                        try { cursor = getComputedStyle(e).cursor; } catch (_) {}
+                        var sirve = e.tagName === 'A' || e.tagName === 'BUTTON' ||
+                            e.tagName === 'IMG' || e.tagName === 'INPUT' ||
+                            e.hasAttribute('onclick') || cursor === 'pointer';
+                        if (!sirve) return;
+                        var c = e.closest('a, button, [onclick]') || e;
+                        if (lista.indexOf(c) < 0) lista.push(c);
+                    });
+                    return lista;
+                }
+
+                // Filas de órdenes: tienen un número de 6 a 9 dígitos y algún ícono.
+                var filas = Array.from(document.querySelectorAll('tr')).filter(function(tr) {
+                    var t = tr.innerText || '';
+                    return vis(tr) && !tr.querySelector('th') &&
+                        /\b\d{6,9}\b/.test(t) && !/DNI/i.test(t) &&
+                        controles(tr).length > 0;
+                });
+
+                if (filas.length === 0) {
+                    var hayEncabezado = /Orden/i.test(document.body ? document.body.innerText : '');
+                    return JSON.stringify({estado: hayEncabezado ? 'SIN_ORDENES' : 'NO_LISTA'});
+                }
+                if (i >= filas.length) {
+                    return JSON.stringify({estado: 'FIN', total: filas.length});
+                }
+
+                var iconos = controles(filas[i]);
+                var objetivo = iconos.find(function(e) {
+                    var h = (e.outerHTML || '').slice(0, 500).toLowerCase();
+                    return h.indexOf('pdf') >= 0 && h.indexOf('search') < 0 && h.indexOf('lupa') < 0;
+                });
+                // Si no lo reconoce por el nombre, usa el segundo ícono (el primero es la lupa).
+                if (!objetivo) objetivo = iconos.length > 1 ? iconos[1] : iconos[0];
+
+                objetivo.scrollIntoView({block: 'center'});
+                objetivo.click();
+                return JSON.stringify({estado: 'CLIC', total: filas.length});
+            } catch (e) {
+                return JSON.stringify({estado: 'ERROR', mensaje: String(e)});
+            }
+        })($indice);
+    """.trimIndent()
+
+    /**
+     * Toca el botón "PDF" de la ventana "Seleccionar Pruebas a Imprimir".
+     * Lo busca también dentro de recuadros (iframes) y simula un toque completo.
+     */
+    const val TOCAR_PDF = """
+        (function() {
+            try {
+                var docs = [];
+                (function juntar(d, nivel) {
+                    if (!d || nivel > 4) return;
+                    docs.push(d);
+                    Array.from(d.querySelectorAll('iframe, frame')).forEach(function(f) {
+                        try { juntar(f.contentDocument, nivel + 1); } catch (_) {}
+                    });
+                })(document, 0);
+
+                function vis(e) { return !!(e.getClientRects().length) && !e.disabled; }
+                function texto(e) {
+                    return (e.innerText || e.value || e.getAttribute('title') || '')
+                        .trim().replace(/\s+/g, ' ').toUpperCase();
+                }
+
+                // El elemento más chico que diga exactamente "PDF".
+                var objetivo = null;
+                docs.some(function(d) {
+                    var candidatos = Array.from(d.querySelectorAll(
+                        'a, button, input[type=button], input[type=submit], [role="button"], [onclick], span, div'
+                    )).filter(vis).filter(function(e) { return texto(e) === 'PDF'; });
+                    candidatos.sort(function(a, b) {
+                        return a.getElementsByTagName('*').length - b.getElementsByTagName('*').length;
+                    });
+                    objetivo = candidatos[0] || null;
+                    return !!objetivo;
+                });
+
+                if (!objetivo) return JSON.stringify({estado: 'NO', documentos: docs.length});
+
+                var boton = objetivo.closest('a, button, input, [role="button"], [onclick]') || objetivo;
+                boton.scrollIntoView({block: 'center'});
+
+                var vista = boton.ownerDocument.defaultView || window;
+                ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].forEach(function(tipo) {
+                    try {
+                        boton.dispatchEvent(new vista.MouseEvent(tipo, {bubbles: true, cancelable: true, view: vista}));
+                    } catch (_) {}
+                });
+                boton.click();
+
+                return JSON.stringify({estado: 'CLIC', tag: boton.tagName});
+            } catch (e) {
+                return JSON.stringify({estado: 'ERROR', mensaje: String(e)});
+            }
+        })();
+    """
+
+    // ---------------------------------------------------------------------
+    //  Diagnóstico (solo se usa si algo falla)
+    // ---------------------------------------------------------------------
+
+    /** Lista los botones visibles de la página, para entender por qué falló un paso. */
+    const val DIAGNOSTICO = """
+        (function() {
+            var controles = Array.from(document.querySelectorAll(
+                'tr, a, button, img, input, [onclick], [role="button"]'
+            )).filter(function(e) { return !!(e.getClientRects().length); })
+              .slice(0, 80)
+              .map(function(e) {
+                  return {
+                      tag: e.tagName,
+                      id: (e.id || '').slice(0, 40),
+                      clase: (typeof e.className === 'string' ? e.className : '').slice(0, 60),
+                      onclick: (e.getAttribute('onclick') || '').slice(0, 80),
+                      href: (e.getAttribute('href') || '').slice(0, 80),
+                      src: (e.getAttribute('src') || '').slice(-40),
+                      texto: (e.tagName === 'TR' ? '' : (e.innerText || e.value || '')).trim().slice(0, 15)
+                  };
+              });
+            var internos = [];
+            Array.from(document.querySelectorAll('iframe, frame')).forEach(function(f) {
+                try {
+                    internos.push({
+                        src: (f.getAttribute('src') || '').slice(0, 80),
+                        botones: Array.from(f.contentDocument.querySelectorAll('a, button, input, [onclick]'))
+                            .slice(0, 40)
+                            .map(function(e) {
+                                return e.tagName + ' | ' + (e.id || '') + ' | ' +
+                                    (e.innerText || e.value || '').trim().slice(0, 15);
+                            })
+                    });
+                } catch (err) {
+                    internos.push({src: (f.getAttribute('src') || '').slice(0, 80), bloqueado: true});
+                }
+            });
+            return JSON.stringify({iframes: internos, controles: controles});
+        })();
+    """
+}

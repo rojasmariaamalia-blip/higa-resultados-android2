@@ -4,6 +4,7 @@
 **/local.properties
 **/*.swp
 **/*.bak
-higa-resultados-android.zip
 *.apk
-*.apk
+*.zip
+*.csv
+*.pdf

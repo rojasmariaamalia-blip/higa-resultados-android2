@@ -1,15 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pantalla principal de HIGA Resultados -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
     android:padding="12dp">
 
+    <!-- Usuario y contraseña de la intranet -->
     <Button
         android:id="@+id/accessHigaButton"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="ACCESO HIGA" />
+        android:text="Acceso HIGA" />
 
+    <!-- DNI a consultar y rango de fechas -->
     <EditText
         android:id="@+id/dniInput"
         android:layout_width="match_parent"
@@ -17,21 +21,25 @@
         android:gravity="top"
         android:hint="Pegá varios DNI, uno por línea"
         android:inputType="textMultiLine"
-        android:imeOptions="flagNoEnterAction"
-        android:singleLine="false" />
+        android:importantForAutofill="no" />
 
     <EditText
         android:id="@+id/fromDate"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:hint="Fecha desde (dd/mm/aaaa)" />
+        android:hint="Fecha desde (dd/mm/aaaa)"
+        android:inputType="date"
+        android:importantForAutofill="no" />
 
     <EditText
         android:id="@+id/toDate"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:hint="Fecha hasta (dd/mm/aaaa)" />
+        android:hint="Fecha hasta (dd/mm/aaaa)"
+        android:inputType="date"
+        android:importantForAutofill="no" />
 
+    <!-- Acciones -->
     <Button
         android:id="@+id/searchButton"
         android:layout_width="match_parent"
@@ -52,26 +60,12 @@
         android:text="Enviar resultados por mail" />
 
     <Button
-        android:visibility="gone"
-        android:id="@+id/pdfListButton"
+        android:id="@+id/viewResultsButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="PDF descargados" />
+        android:text="Ver resultados descargados" />
 
-    <Button
-        android:visibility="gone"
-        android:id="@+id/mergedPdfButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="PDF unido (todos los informes)" />
-
-    <ProgressBar
-        android:id="@+id/progressBar"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        style="?android:attr/progressBarStyleHorizontal"
-        android:visibility="visible" />
-
+    <!-- En qué paso va la consulta -->
     <TextView
         android:id="@+id/status"
         android:layout_width="match_parent"
@@ -79,13 +73,14 @@
         android:padding="8dp"
         android:text="Listo" />
 
+    <!-- Página del HIGA -->
     <WebView
         android:id="@+id/webView"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1" />
 
-
+    <!-- Ventana del informe (se abre al tocar PDF) -->
     <Button
         android:id="@+id/closePdfButton"
         android:layout_width="match_parent"
@@ -94,82 +89,10 @@
         android:visibility="gone" />
 
     <FrameLayout
-    android:id="@+id/pdfContainer"
-    android:layout_width="match_parent"
-    android:layout_height="0dp"
-    android:layout_weight="1"
-    android:visibility="gone" />
-
-
-    <LinearLayout
-        android:id="@+id/pdfListContainer"
+        android:id="@+id/pdfContainer"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:orientation="vertical"
-        android:visibility="gone">
-
-        <Button
-            android:id="@+id/closePdfListButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Volver a las consultas" />
-
-        <ScrollView
-            android:layout_width="match_parent"
-            android:layout_height="match_parent">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical">
-
-                <TableLayout
-                    android:id="@+id/pdfTable"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:stretchColumns="*" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="Textos extraídos"
-                    android:textStyle="bold"
-                    android:textSize="18sp"
-                    android:padding="12dp" />
-
-                <TableLayout
-                    android:id="@+id/resultsTable"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:stretchColumns="*" />
-<TextView
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:text="Resultados de análisis"
-    android:textStyle="bold"
-    android:textSize="18sp"
-    android:padding="12dp" />
-
-<Button
-    android:id="@+id/downloadResultsButton"
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:text="Descargar resultados CSV" />
-
-<HorizontalScrollView
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content">
-
-    <TableLayout
-        android:id="@+id/determinationsTable"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:stretchColumns="*" />
-
-</HorizontalScrollView>
-            </LinearLayout>
-        </ScrollView>
-    </LinearLayout>
+        android:visibility="gone" />
 
 </LinearLayout>
