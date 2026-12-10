@@ -2,6 +2,7 @@ package com.higa.resultados
 
 import android.annotation.SuppressLint
 import android.os.Bundle
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.SharedPreferences
 import android.view.Gravity
@@ -23,6 +24,7 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
+import android.widget.CheckBox
 import androidx.activity.ComponentActivity
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -47,11 +49,14 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var determinationsTable: TableLayout
     private lateinit var preferencias: SharedPreferences
+    private lateinit var credentialVault: CredentialVault
+    private var formularioLoginAutorrellenado = false
 
     private var listaDni: List<String> = emptyList()
     private var indiceActual = 0
 
     private var receptorDescargasRegistrado = false
+    private val pdfsEnProceso = mutableSetOf<Long>()
 
     private val receptorDescargas = object : android.content.BroadcastReceiver() {
         override fun onReceive(
@@ -130,7 +135,15 @@ dni = findViewById(R.id.dniInput)
                 descargarResultadosCsv()
             }
 
+        findViewById<Button>(R.id.mergedPdfButton).setOnClickListener {
+            generarPdfUnido()
+        }
+
         preferencias = getSharedPreferences("pdf_descargados", MODE_PRIVATE)
+        credentialVault = CredentialVault(this)
+        findViewById<Button>(R.id.accessHigaButton).setOnClickListener {
+            mostrarDialogoCredenciales()
+        }
 
         if (!limpiezaSesionHecha) {
             limpiarDatosSesion()
@@ -169,6 +182,9 @@ dni = findViewById(R.id.dniInput)
                 pageUrl: String?
             ) {
                 status.text = "Página HIGA cargada"
+                if (view != null) {
+                    completarFormularioLoginReal(view, pageUrl)
+                }
             }
         }
 
@@ -212,11 +228,6 @@ dni = findViewById(R.id.dniInput)
                 guardarPdfRegistro(downloadId, nombre)
                 esperarYLeerPdfAutomaticamente(downloadId)
 
-                Toast.makeText(
-                    this,
-                    "Descarga iniciada. Revisá Descargas.",
-                    Toast.LENGTH_LONG
-                ).show()
 
             } catch (e: Exception) {
                 Toast.makeText(
@@ -247,34 +258,125 @@ dni = findViewById(R.id.dniInput)
         nuevoPdfWeb.settings.javaScriptEnabled = true
         nuevoPdfWeb.settings.domStorageEnabled = true
 
-        nuevoPdfWeb.webViewClient = object : WebViewClient() {
-    override fun onPageFinished(view: WebView?, pageUrl: String?) {
-        status.text = "Documento abierto"
+        var intentoDeSeleccionPdf = false
+        var intentosBusquedaPdf = 0
 
-        view?.evaluateJavascript("""
-            (function() {
-                return JSON.stringify(
-                    [...document.querySelectorAll(
-                        'a, button, input, [role="button"]'
-                    )].map(function(e) {
-                        return {
-                            tag: e.tagName,
-                            text: (e.innerText || e.value || '').trim(),
-                            href: e.href || '',
-                            type: e.type || '',
-                            id: e.id || '',
-                            className: e.className || ''
-                        };
-                    })
-                );
-            })();
-        """.trimIndent()) { resultado ->
-            android.util.Log.d(
-                "HIGA_PDF_DOM",
-                "URL=$pageUrl ELEMENTOS=$resultado"
-            )
+        nuevoPdfWeb.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, pageUrl: String?) {
+                if (view == null) return
+
+                val handler = android.os.Handler(mainLooper)
+
+                fun buscarYSeleccionarPdf() {
+                    if (intentoDeSeleccionPdf) return
+
+                    intentosBusquedaPdf++
+
+                    view.evaluateJavascript(
+                        """
+                        (function() {
+                            try {
+                                var elementos = Array.from(document.querySelectorAll(
+                                    'a, button, input, [role="button"], [onclick], img'
+                                ));
+
+                                function textoDe(e) {
+                                    return (
+                                        e.innerText ||
+                                        e.value ||
+                                        e.getAttribute('aria-label') ||
+                                        e.getAttribute('title') ||
+                                        e.getAttribute('alt') ||
+                                        ''
+                                    ).trim().replace(/\s+/g, ' ');
+                                }
+
+                                var candidatos = elementos.filter(function(e) {
+                                    if (e.offsetParent === null) return false;
+
+                                    var texto = textoDe(e).toUpperCase();
+                                    var etiqueta = (
+                                        (e.id || '') + ' ' +
+                                        (typeof e.className === 'string' ? e.className : '') + ' ' +
+                                        (e.getAttribute('title') || '') + ' ' +
+                                        (e.getAttribute('aria-label') || '') + ' ' +
+                                        (e.getAttribute('alt') || '')
+                                    ).toUpperCase();
+
+                                    return (
+                                        texto === 'PDF' ||
+                                        texto.includes('PDF') ||
+                                        etiqueta.includes('PDF') ||
+                                        etiqueta.includes('INFORME') ||
+                                        etiqueta.includes('IMPRIM')
+                                    );
+                                });
+
+                                if (candidatos.length === 1) {
+                                    var objetivo = candidatos[0];
+                                    objetivo.click();
+
+                                    return JSON.stringify({
+                                        estado: 'PDF_SELECCIONADO',
+                                        tag: objetivo.tagName,
+                                        texto: textoDe(objetivo).slice(0, 80)
+                                    });
+                                }
+
+                                return JSON.stringify({
+                                    estado: candidatos.length === 0
+                                        ? 'PDF_NO_ENCONTRADO'
+                                        : 'VARIOS_CANDIDATOS',
+                                    cantidad: candidatos.length,
+                                    candidatos: candidatos.slice(0, 10).map(function(e) {
+                                        return {
+                                            tag: e.tagName,
+                                            texto: textoDe(e).slice(0, 80),
+                                            id: e.id || '',
+                                            clase: typeof e.className === 'string'
+                                                ? e.className.slice(0, 120)
+                                                : ''
+                                        };
+                                    })
+                                });
+                            } catch (e) {
+                                return JSON.stringify({
+                                    estado: 'ERROR',
+                                    mensaje: String(e)
+                                });
+                            }
+                        })();
+                        """.trimIndent()
+                    ) { resultado ->
+
+                        val limpio = resultado
+                            ?.replace("\\\\", "")
+                            ?.trim('"')
+                            ?: ""
+
+                        if (limpio.contains("PDF_SELECCIONADO")) {
+                            intentoDeSeleccionPdf = true
+                            status.text = "Botón PDF seleccionado."
+                            return@evaluateJavascript
+                        }
+
+                        if (intentosBusquedaPdf < 10) {
+                            handler.postDelayed(
+                                { buscarYSeleccionarPdf() },
+                                1000
+                            )
+                        } else {
+                            status.text =
+                                "No se pudo localizar automáticamente el botón PDF."
+                        }
+                    }
+                }
+
+                handler.postDelayed(
+                    { buscarYSeleccionarPdf() },
+                    1500
+                )
             }
-        }
         }
 
         nuevoPdfWeb.setDownloadListener(descargaPdf)
@@ -293,6 +395,12 @@ dni = findViewById(R.id.dniInput)
         web.visibility = android.view.View.GONE
         pdfContainer.visibility = android.view.View.VISIBLE
         closePdfButton.visibility = android.view.View.VISIBLE
+
+        android.os.Handler(mainLooper).postDelayed({
+            if (pdfWeb === nuevoPdfWeb) {
+                closePdfButton.performClick()
+            }
+        }, 10000)
 
         transporte.webView = nuevoPdfWeb
         mensaje.sendToTarget()
@@ -349,6 +457,140 @@ dni = findViewById(R.id.dniInput)
             findViewById<android.view.View>(R.id.pdfListContainer).visibility =
                 android.view.View.GONE
             web.visibility = android.view.View.VISIBLE
+        }
+    }
+
+    private fun mostrarDialogoCredenciales() {
+        val credenciales = credentialVault.load()
+        val recordar = CheckBox(this).apply {
+            text = "Recordar usuario y contraseña"
+            isChecked = credenciales != null
+        }
+        val usuario = EditText(this).apply {
+            hint = "Usuario"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            setText(credenciales?.first.orEmpty())
+            importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_YES
+            setAutofillHints(android.view.View.AUTOFILL_HINT_USERNAME)
+        }
+        val password = EditText(this).apply {
+            hint = "Contraseña"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setText(credenciales?.second.orEmpty())
+            importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_YES
+            setAutofillHints(android.view.View.AUTOFILL_HINT_PASSWORD)
+        }
+        val contenido = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            val padding = (24 * resources.displayMetrics.density).toInt()
+            setPadding(padding, 0, padding, 0)
+            addView(recordar)
+            addView(usuario)
+            addView(password)
+        }
+
+        val dialogo = AlertDialog.Builder(this)
+            .setTitle("Acceso HIGA")
+            .setView(contenido)
+            .setPositiveButton("Guardar", null)
+            .setNeutralButton("Borrar", null)
+            .setNegativeButton("Cerrar", null)
+            .create()
+
+        dialogo.setOnShowListener {
+            dialogo.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (!recordar.isChecked) {
+                    credentialVault.clear()
+                    status.text = "Credenciales eliminadas."
+                    dialogo.dismiss()
+                    return@setOnClickListener
+                }
+
+                val nombreUsuario = usuario.text.toString()
+                val clave = password.text.toString()
+                if (nombreUsuario.isBlank() || clave.isEmpty()) {
+                    status.text = "Completá usuario y contraseña antes de guardar."
+                    return@setOnClickListener
+                }
+
+                try {
+                    credentialVault.save(nombreUsuario, clave)
+                    status.text = "Credenciales guardadas cifradas."
+                    formularioLoginAutorrellenado = false
+                    completarFormularioLoginReal(web, web.url)
+                    dialogo.dismiss()
+                } catch (_: Exception) {
+                    status.text = "No se pudieron cifrar las credenciales."
+                }
+            }
+            dialogo.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                credentialVault.clear()
+                recordar.isChecked = false
+                usuario.text.clear()
+                password.text.clear()
+                formularioLoginAutorrellenado = false
+                status.text = "Credenciales eliminadas."
+            }
+        }
+        dialogo.show()
+    }
+
+    private fun completarFormularioLoginReal(view: WebView, pageUrl: String?) {
+        val uri = pageUrl?.let { Uri.parse(it) }
+        val esPaginaLoginHiga =
+            uri?.scheme == "http" &&
+                uri.host.equals("higamdp.ddns.net", ignoreCase = true) &&
+                uri.port == 8070 &&
+                uri.path == "/intranet/higa/login.php"
+
+        if (!esPaginaLoginHiga) {
+            formularioLoginAutorrellenado = false
+            return
+        }
+
+        if (formularioLoginAutorrellenado) return
+
+        val credenciales = credentialVault.load() ?: return
+        val usuario = credenciales.first
+        val password = credenciales.second
+
+        val datos = JSONObject()
+            .put("usuario", usuario)
+            .put("password", password)
+            .toString()
+
+        view.evaluateJavascript(
+            """
+            (function() {
+                var usuario = document.getElementById('user_name');
+                var password = document.getElementById('user_pass');
+                var ingresar = document.getElementById('btningresar');
+                var datos = $datos;
+
+                if (!usuario || !password || !ingresar) return 'FORMULARIO_NO_ENCONTRADO';
+
+                var form = usuario.form;
+                if (!form || form.action.indexOf('/intranet/higa/index.php') === -1) {
+                    return 'FORMULARIO_NO_CORRESPONDE';
+                }
+
+                usuario.value = datos.usuario;
+                password.value = datos.password;
+
+                usuario.dispatchEvent(new Event('input', {bubbles: true}));
+                usuario.dispatchEvent(new Event('change', {bubbles: true}));
+                password.dispatchEvent(new Event('input', {bubbles: true}));
+                password.dispatchEvent(new Event('change', {bubbles: true}));
+
+                return 'CAMPOS_COMPLETADOS';
+            })();
+            """.trimIndent()
+        ) { resultado ->
+            if (resultado?.contains("CAMPOS_COMPLETADOS") == true) {
+                formularioLoginAutorrellenado = true
+                status.text = "Usuario y contraseña preparados."
+            }
         }
     }
 
@@ -716,10 +958,18 @@ dni = findViewById(R.id.dniInput)
 
 
     private fun leerTextoPdfAutomatico(downloadId: Long) {
+        val iniciado = synchronized(pdfsEnProceso) {
+            pdfsEnProceso.add(downloadId)
+        }
+        if (!iniciado) return
+
         val gestor = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
         val uri = gestor.getUriForDownloadedFile(downloadId)
 
         if (uri == null) {
+            synchronized(pdfsEnProceso) {
+                pdfsEnProceso.remove(downloadId)
+            }
             preferencias.edit()
                 .putStringSet(
                     "pdf_procesados_auto",
@@ -738,6 +988,11 @@ dni = findViewById(R.id.dniInput)
                     }
                 } ?: ""
             } catch (e: Exception) {
+                android.util.Log.e(
+                    "HIGA_PDF_AUTO",
+                    "Error leyendo PDF automáticamente. downloadId=$downloadId",
+                    e
+                )
                 ""
             }
 
@@ -777,15 +1032,24 @@ dni = findViewById(R.id.dniInput)
                     actualizarTablaPdf()
                     actualizarTablaResultados()
 
-                    Toast.makeText(
-                        this,
-                        "PDF procesado automáticamente y CSV actualizado.",
-                        Toast.LENGTH_LONG
-                    ).show()
 
-                    // Cuando el PDF terminó de procesarse,
-                    // pasa automáticamente al siguiente DNI.
-                    siguienteDni()
+                    // Cierra automáticamente la vista del PDF
+                    // y vuelve a la pantalla de Consultas.
+                    pdfWeb?.stopLoading()
+                    pdfWeb?.destroy()
+                    pdfWeb = null
+                    pdfContainer.removeAllViews()
+                    pdfContainer.visibility = android.view.View.GONE
+                    closePdfButton.visibility = android.view.View.GONE
+                    web.visibility = android.view.View.VISIBLE
+
+                    // No avanzar al siguiente DNI aquí:
+                    // todavía pueden quedar otros informes del mismo paciente.
+                    status.text = "Informe procesado. Consulta lista para continuar."
+                }
+
+                synchronized(pdfsEnProceso) {
+                    pdfsEnProceso.remove(downloadId)
                 }
             }
         }.start()
@@ -848,11 +1112,6 @@ dni = findViewById(R.id.dniInput)
         )
         actualizarTablaDeterminaciones()
 
-        Toast.makeText(
-            this,
-            "Texto guardado para clasificar",
-            Toast.LENGTH_LONG
-        ).show()
     }
 
 
@@ -935,7 +1194,7 @@ dni = findViewById(R.id.dniInput)
         // HIV carga viral.
         if (texto.contains("HIV CARGA VIRAL", ignoreCase = true)) {
             val patronResultado = Regex(
-                """COPIAS\s*/\s*ml\s*([0-9][0-9.,]*)""",
+                  """COPIAS\s*/\s*ml\s*((?:<\s*)?[0-9][0-9.,]*)""",
                 RegexOption.IGNORE_CASE
             )
 
@@ -1049,6 +1308,267 @@ dni = findViewById(R.id.dniInput)
             }
         }
 
+        // Parser genérico para determinaciones que no tienen un parser específico.
+        // Se usa como respaldo para informes con el formato:
+        // DETERMINACIÓN RESULTADO UNIDAD INTERVALO DE REFERENCIA
+
+        val analisisGenerico = lineas
+            .firstOrNull {
+                it.isNotBlank() &&
+                !it.contains("Método:", ignoreCase = true) &&
+                !it.contains("Muestra:", ignoreCase = true) &&
+                !it.contains("Resultado", ignoreCase = true) &&
+                !it.contains("Unidad", ignoreCase = true) &&
+                !it.contains("Intervalo de Referencia", ignoreCase = true) &&
+                !it.contains("Validado", ignoreCase = true) &&
+                !it.matches(Regex("""\d{2}/\d{2}/\d{2,4}.*"""))
+            }
+            ?.trim()
+            .orEmpty()
+
+        val patronesEspecificos = listOf(
+            "c-ANCA" to Regex(
+                """(?<![A-Z0-9])(?:C\s*[- ]?\s*ANCA|ANCA\s*[- ]?\s*C)(?![A-Z0-9])""",
+                RegexOption.IGNORE_CASE
+            ),
+            "p-ANCA" to Regex(
+                """(?<![A-Z0-9])(?:P\s*[- ]?\s*ANCA|ANCA\s*[- ]?\s*P)(?![A-Z0-9])""",
+                RegexOption.IGNORE_CASE
+            ),
+            "ANCA X" to Regex(
+                """(?<![A-Z0-9])ANCA\s*[- ]?\s*X(?![A-Z0-9])""",
+                RegexOption.IGNORE_CASE
+            ),
+            "CA 19-9" to Regex(
+                """(?<![A-Z0-9])CA\s*[- ]?\s*19\s*[.\- ]\s*9(?![A-Z0-9])""",
+                RegexOption.IGNORE_CASE
+            ),
+            "CA 125" to Regex(
+                """(?<![A-Z0-9])CA\s*[- ]?\s*125(?![A-Z0-9])""",
+                RegexOption.IGNORE_CASE
+            ),
+            "Tiroglobulina" to Regex(
+                """(?<![A-Z0-9])TIRO\s*GLOBULINA(?![A-Z0-9])""",
+                RegexOption.IGNORE_CASE
+            ),
+            "MPO" to Regex(
+                """(?<![A-Z0-9])(?:ANTI\s*[- ]?\s*)?MPO(?![A-Z0-9])""",
+                RegexOption.IGNORE_CASE
+            ),
+            "PR3" to Regex(
+                """(?<![A-Z0-9])(?:ANTI\s*[- ]?\s*)?PR3(?![A-Z0-9])""",
+                RegexOption.IGNORE_CASE
+            )
+        )
+
+        fun determinacionEspecifica(nombre: String): String? =
+            patronesEspecificos.firstOrNull { (_, patron) ->
+                patron.containsMatchIn(nombre)
+            }?.first
+
+        fun valorComparable(valor: String): String =
+            valor.trim().lowercase()
+                .replace(',', '.')
+                .replace(Regex("""\s+"""), "")
+
+        val patronResultadoEspecifico = Regex(
+            """(?:[<>≤≥]\s*)?(?:[-+]?\d+(?:[.,]\d+)?(?::\d+)?|no\s+(?:reactiv[oa]|detectable)|reactiv[oa]|no\s+reactiv[oa]|positiv[oa]|negativ[oa]|indeterminad[oa]|borderline|detectable|[+-]{1,3})""",
+            RegexOption.IGNORE_CASE
+        )
+        val patronResultadoExplicito = Regex(
+            """\bresultado\b\s*[:=]?\s*(${patronResultadoEspecifico.pattern})""",
+            RegexOption.IGNORE_CASE
+        )
+        val patronReferenciaExplicita = Regex(
+            """(?:intervalo|valor(?:es)?|rango)\s+de\s+referencia\s*[:=]?\s*([^\n;]+)""",
+            RegexOption.IGNORE_CASE
+        )
+        val patronReferenciaNumerica = Regex(
+            """(?<![\w/])(?:[<>≤≥]\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*(?:-|–|—|a)\s*\d+(?:[.,]\d+)?)(?![\w/])""",
+            RegexOption.IGNORE_CASE
+        )
+
+        for (indice in lineas.indices) {
+            val linea = lineas[indice]
+            val coincidencias = patronesEspecificos.flatMap { (nombre, patron) ->
+                patron.findAll(linea).map { Triple(nombre, patron, it) }.toList()
+            }.sortedBy { it.third.range.first }
+
+            for ((posicion, coincidencia) in coincidencias.withIndex()) {
+                val (nombre, _, match) = coincidencia
+                val fin = coincidencias.getOrNull(posicion + 1)?.third?.range?.first
+                    ?: linea.length
+                val resto = linea.substring(match.range.last + 1, fin)
+                val bloque = mutableListOf(resto)
+
+                for (siguiente in indice + 1 until minOf(indice + 4, lineas.size)) {
+                    if (patronesEspecificos.any { (_, patron) ->
+                            patron.containsMatchIn(lineas[siguiente])
+                        }
+                    ) {
+                        break
+                    }
+                    bloque.add(lineas[siguiente])
+                }
+
+                val textoBloque = bloque.joinToString("\n")
+                val resultadoExplicito = patronResultadoExplicito.find(textoBloque)
+                val resultadoEncontrado = resultadoExplicito?.let { it to 0 }
+                    ?: bloque.withIndex()
+                        .asSequence()
+                        .filterNot {
+                            it.value.contains("referencia", ignoreCase = true) ||
+                                it.value.contains("interpretación", ignoreCase = true) ||
+                                it.value.contains("metodo", ignoreCase = true) ||
+                                it.value.contains("método", ignoreCase = true)
+                        }
+                        .mapNotNull { (indiceLinea, contenidoLinea) ->
+                            patronResultadoEspecifico.find(contenidoLinea)?.let { matchLinea ->
+                                val desplazamiento = bloque
+                                    .take(indiceLinea)
+                                    .sumOf { it.length + 1 }
+                                matchLinea to desplazamiento
+                            }
+                        }
+                        .firstOrNull()
+                val resultadoMatch = resultadoEncontrado?.first
+                val desplazamientoResultado = resultadoEncontrado?.second ?: 0
+
+                val resultado = if (resultadoExplicito != null) {
+                    resultadoExplicito.groupValues[1].trim()
+                } else {
+                    resultadoMatch?.value?.trim().orEmpty()
+                }
+                if (resultado.isBlank()) continue
+
+                val posicionResultado =
+                    desplazamientoResultado + (resultadoMatch?.range?.last?.plus(1) ?: 0)
+                val restoResultado = textoBloque
+                    .substring(minOf(posicionResultado, textoBloque.length))
+                val unidad = Regex(
+                    """^\s*([A-Za-zµμ%]+(?:\s*/\s*[A-Za-zµμ]+)?)"""
+                ).find(restoResultado)?.groupValues?.get(1)?.trim().orEmpty()
+                val referencia = patronReferenciaExplicita
+                    .find(textoBloque)
+                    ?.groupValues
+                    ?.get(1)
+                    ?.trim()
+                    ?: patronReferenciaNumerica.find(restoResultado)?.value?.trim().orEmpty()
+                val interpretacion = textoBloque.lines()
+                    .firstOrNull {
+                        it.contains("interpretación", ignoreCase = true) ||
+                            it.contains("interpretacion", ignoreCase = true)
+                    }
+                    ?.substringAfter(':')
+                    ?.trim()
+                    .orEmpty()
+
+                val yaRegistrada = (0 until actualizadas.length()).any { fila ->
+                    val existente = actualizadas.optJSONObject(fila) ?: return@any false
+                    existente.optLong("downloadId") == downloadId &&
+                        determinacionEspecifica(
+                            existente.optString("determinacion")
+                        ) == nombre &&
+                        valorComparable(existente.optString("resultado")) ==
+                        valorComparable(resultado)
+                }
+
+                if (!yaRegistrada) {
+                    agregar(
+                        analisisGenerico.ifBlank { nombre },
+                        nombre,
+                        resultado,
+                        unidad,
+                        referencia,
+                        interpretacion
+                    )
+                }
+            }
+        }
+
+        if (analisisGenerico.isNotBlank()) {
+            val yaAgregado = mutableSetOf<String>()
+
+            for (i in lineas.indices) {
+                val linea = lineas[i].trim()
+                if (linea.isBlank()) continue
+
+                // Formato habitual:
+                // DETERMINACION RESULTADO UNIDAD REFERENCIA
+                val coincidencia = Regex(
+                    """^(.+?)\s+([<>]?\s*[0-9][0-9.,]*(?::[0-9]+)?|Negativo|Positivo)\s+([A-Za-zµμ/%]+(?:\s*/\s*[A-Za-z]+)?)\s+(.+)$""",
+                    RegexOption.IGNORE_CASE
+                ).find(linea)
+
+                if (coincidencia != null) {
+                    val nombre = coincidencia.groupValues[1].trim()
+                    val resultado = coincidencia.groupValues[2].trim()
+                    val unidad = coincidencia.groupValues[3].trim()
+                    val referencia = coincidencia.groupValues[4].trim()
+
+                    if (
+                        nombre.length >= 3 &&
+                        !nombre.equals("Método:", ignoreCase = true) &&
+                        !nombre.equals("Muestra:", ignoreCase = true) &&
+                        !nombre.contains("Intervalo de Referencia", ignoreCase = true) &&
+                        !nombre.equals("CD3", ignoreCase = true) &&
+                        !nombre.equals("CD4", ignoreCase = true) &&
+                        !nombre.equals("CD8", ignoreCase = true) &&
+                        !nombre.equals("RECUENTO CD3", ignoreCase = true) &&
+                        !nombre.equals("RECUENTO CD4", ignoreCase = true) &&
+                        !nombre.equals("RECUENTO CD8", ignoreCase = true) &&
+                        !nombre.equals("RELACION CD4/CD8", ignoreCase = true) &&
+                        determinacionEspecifica(nombre) == null
+                    ) {
+                        val clave = "$nombre|$resultado|$unidad|$referencia"
+
+                        if (yaAgregado.add(clave)) {
+                            agregar(
+                                analisisGenerico,
+                                nombre,
+                                resultado,
+                                unidad,
+                                referencia
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Formato de FAN:
+            // FLUORESCENCIA NUCLEAR - TÍTULO 1:80
+            // FLUORESCENCIA NUCLEAR - PATRÓN Granular fino (AC-4)
+            // FLUORESCENCIA CITOPLASMÁTICA - TÍTULO
+            // Negativo; <1:80
+            for (i in lineas.indices) {
+                val linea = lineas[i].trim()
+
+                val fan = Regex(
+                    """^(FLUORESCENCIA\s+(?:NUCLEAR|CITOPLASMÁTICA)\s*-\s*)(TÍTULO|PATRÓN)(?:\s+(.+))?$""",
+                    RegexOption.IGNORE_CASE
+                ).find(linea)
+
+                if (fan != null) {
+                    val tipo = fan.groupValues[2].trim()
+                    var resultado = fan.groupValues.getOrNull(3)?.trim().orEmpty()
+
+                    if (resultado.isBlank() && i + 1 < lineas.size) {
+                        resultado = lineas[i + 1].trim()
+                    }
+
+                    if (resultado.isNotBlank()) {
+                        agregar(
+                            analisisGenerico,
+                            "${fan.groupValues[1].trim()}$tipo",
+                            resultado,
+                            "",
+                            ""
+                        )
+                    }
+                }
+            }
+        }
+
         preferencias.edit()
             .putString("determinaciones", actualizadas.toString())
             .apply()
@@ -1073,11 +1593,22 @@ dni = findViewById(R.id.dniInput)
 
         val nombreArchivo = "resultados_higa.csv"
 
-        val contenido = buildString {
-            append("DNI;Fecha;Fecha y hora;Análisis;Determinación;Resultado;Unidad;Intervalo de referencia;Interpretación\n")
+        val filasOrdenadas = (0 until determinaciones.length())
+            .map { determinaciones.getJSONObject(it) }
+            .sortedWith(
+                compareBy<org.json.JSONObject>(
+                    { it.optString("dni") },
+                    { it.optString("fecha") },
+                    { it.optLong("downloadId") },
+                    { it.optString("analisis") },
+                    { it.optString("determinacion") }
+                )
+            )
 
-            for (i in 0 until determinaciones.length()) {
-                val fila = determinaciones.getJSONObject(i)
+        val contenido = buildString {
+            append("DNI;Fecha;ID informe;Análisis;Determinación;Resultado;Unidad;Intervalo de referencia;Interpretación\n")
+
+            for (fila in filasOrdenadas) {
 
                 fun campo(nombre: String): String {
                     return fila.optString(nombre, "")
@@ -1088,7 +1619,7 @@ dni = findViewById(R.id.dniInput)
 
                 append("\"${campo("dni")}\";")
                 append("\"${campo("fecha")}\";")
-                append("\"${campo("fechaHora")}\";")
+                append("\"${campo("downloadId")}\";")
                 append("\"${campo("analisis")}\";")
                 append("\"${campo("determinacion")}\";")
                 append("\"${campo("resultado")}\";")
@@ -1150,11 +1681,6 @@ dni = findViewById(R.id.dniInput)
             )
             resolver.update(uri, valores, null, null)
 
-            Toast.makeText(
-                this,
-                "Resultados descargados en Descargas/$nombreArchivo",
-                Toast.LENGTH_LONG
-            ).show()
 
         } catch (e: Exception) {
             Toast.makeText(
@@ -1167,6 +1693,10 @@ dni = findViewById(R.id.dniInput)
 
     private fun actualizarTablaDeterminaciones() {
         determinationsTable.removeAllViews()
+
+        val density = resources.displayMetrics.density
+        val paddingHorizontal = (10 * density).toInt()
+        val paddingVertical = (8 * density).toInt()
 
         val encabezado = TableRow(this)
 
@@ -1181,9 +1711,14 @@ dni = findViewById(R.id.dniInput)
         ).forEach {
             val celda = TextView(this)
             celda.text = it
-            celda.setPadding(8, 12, 8, 12)
+            celda.setPadding(
+                paddingHorizontal,
+                paddingVertical,
+                paddingHorizontal,
+                paddingVertical
+            )
             celda.gravity = Gravity.CENTER
-            celda.textSize = 12f
+            celda.textSize = 16f
             celda.setTypeface(null, android.graphics.Typeface.BOLD)
             encabezado.addView(celda)
         }
@@ -1209,9 +1744,14 @@ dni = findViewById(R.id.dniInput)
             ).forEach { campo ->
                 val celda = TextView(this)
                 celda.text = registro.optString(campo)
-                celda.setPadding(8, 10, 8, 10)
+                celda.setPadding(
+                    paddingHorizontal,
+                    paddingVertical,
+                    paddingHorizontal,
+                    paddingVertical
+                )
                 celda.gravity = Gravity.CENTER
-                celda.textSize = 11f
+                celda.textSize = 15f
                 fila.addView(celda)
             }
 
@@ -1222,7 +1762,13 @@ dni = findViewById(R.id.dniInput)
             val fila = TableRow(this)
             val celda = TextView(this)
             celda.text = "Todavía no hay determinaciones clasificadas."
-            celda.setPadding(12, 20, 12, 20)
+            celda.setPadding(
+                paddingHorizontal,
+                paddingVertical,
+                paddingHorizontal,
+                paddingVertical
+            )
+            celda.gravity = Gravity.CENTER
             fila.addView(celda)
             determinationsTable.addView(fila)
         }
@@ -1275,6 +1821,7 @@ to.setText(
         if (indiceActual >= listaDni.size) {
             status.text = "Consultas terminadas: ${listaDni.size}"
             nextButton.isEnabled = false
+            generarPdfUnido()
             return
         }
 
@@ -1289,7 +1836,7 @@ to.setText(
         val fechaHasta = to.text.toString().trim()
 
         status.text =
-            "Consultando $documento (${indiceActual + 1}/${listaDni.size})"
+            "Consultando registro ${indiceActual + 1} de ${listaDni.size}"
 
         val javascript = """
             (function() {
@@ -1425,32 +1972,231 @@ to.setText(
             })();
         """.trimIndent()
 
-        web.evaluateJavascript(javascript) { resultado ->
+        web.evaluateJavascript(javascript) {
+            android.os.Handler(mainLooper).postDelayed({
+                web.evaluateJavascript(
+                    """
+                    (function() {
+                        function inspeccionar(doc, origen) {
+                            if (!doc) {
+                                return {origen: origen, error: "sin acceso"};
+                            }
+
+                            var visibles = function(e) {
+                                return !!(e.getClientRects().length);
+                            };
+
+                            var selectores = [
+                                'a', 'button', 'input', 'div', 'span',
+                                'svg', 'path', 'img',
+                                '[onclick]', '[role]', '[tabindex]'
+                            ].join(',');
+
+                            var elementos = [...doc.querySelectorAll(selectores)];
+
+                            var candidatos = elementos.filter(function(e) {
+                                if (!visibles(e)) return false;
+
+                                var estilo = '';
+                                try {
+                                    estilo = doc.defaultView.getComputedStyle(e).cursor;
+                                } catch (_) {}
+
+                                var tieneEvento = e.hasAttribute('onclick');
+                                var tieneRol = !!e.getAttribute('role');
+                                var tieneTab = e.hasAttribute('tabindex');
+                                var cursorActivo = estilo === 'pointer';
+                                var dentroDeControl = !!e.closest(
+                                    'a,button,[role="button"],[onclick]'
+                                );
+
+                                return tieneEvento || tieneRol ||
+                                    tieneTab || cursorActivo || dentroDeControl;
+                            });
+
+                            return {
+                                origen: origen,
+                                totalVisibles: [...doc.querySelectorAll('*')]
+                                    .filter(visibles).length,
+                                candidatos: candidatos.slice(0, 25).map(function(e) {
+                                    var padre = e.closest(
+                                        'a,button,[role="button"],[onclick]'
+                                    );
+
+                                    return {
+                                        tag: e.tagName,
+                                        id: (e.id || '').substring(0, 60),
+                                        clase: (
+                                            typeof e.className === 'string'
+                                                ? e.className : ''
+                                        ).substring(0, 80),
+                                        rol: e.getAttribute('role') || '',
+                                        titulo: (
+                                            e.getAttribute('aria-label') ||
+                                            e.getAttribute('title') ||
+                                            e.getAttribute('alt') || ''
+                                        ).substring(0, 50),
+                                        cursor: (function() {
+                                            try {
+                                                return doc.defaultView
+                                                    .getComputedStyle(e).cursor;
+                                            } catch (_) { return ''; }
+                                        })(),
+                                        controlPadre: padre
+                                            ? padre.tagName + '.' +
+                                              (typeof padre.className === 'string'
+                                                ? padre.className.substring(0, 50) : '')
+                                            : ''
+                                    };
+                                })
+                            };
+                        }
+
+                        var frames = [...document.querySelectorAll('iframe,frame')]
+                            .map(function(f, i) {
+                                var origen = '';
+                                try {
+                                    origen = new URL(f.src, location.href).origin;
+                                } catch (_) {}
+
+                                var acceso = false;
+                                try {
+                                    acceso = !!f.contentDocument;
+                                } catch (_) {}
+
+                                var r = f.getBoundingClientRect();
+
+                                return {
+                                    indice: i,
+                                    id: f.id || '',
+                                    nombre: f.name || '',
+                                    titulo: f.title || '',
+                                    ancho: Math.round(r.width),
+                                    alto: Math.round(r.height),
+                                    origen: origen,
+                                    src: (function() {
+                                        try {
+                                            return new URL(f.src, location.href).href;
+                                        } catch (_) {
+                                            return '';
+                                        }
+                                    })(),
+                                    ruta: (function() {
+                                        try {
+                                            return new URL(f.src, location.href).pathname;
+                                        } catch (_) {
+                                            return '';
+                                        }
+                                    })(),
+                                    acceso: acceso
+                                };
+                            });
+
+                        return JSON.stringify({
+                            principal: inspeccionar(document, 'principal'),
+                            iframes: frames
+                        });
+                    })();
+                    """.trimIndent()
+                ) { dom ->
+                    val diagnostico = try {
+                        val limpio = dom
+                            ?.removePrefix("\\\"")
+                            ?.removeSuffix("\\\"")
+                            ?.replace("\\\\", "")
+                            ?: ""
+
+                        "Controles PDF detectados:\\n" + limpio
+                    } catch (e: Exception) {
+                        "No se pudo obtener el diagnóstico técnico."
+                    }
+
+                    try {
+                        guardarDiagnosticoEnDescargas(diagnostico)
+                        status.text = "Diagnóstico completo guardado en Descargas/diagnostico_higa_[hora].txt"
+                    } catch (e: Exception) {
+                        status.text = "No se pudo guardar el diagnóstico: ${e.message}"
+                    }
+
+                    nextButton.isEnabled = indiceActual < listaDni.size - 1
+                }
+            }, 9000)
+        }
+    }
+
+    private var uniendoPdf = false
+
+    private fun generarPdfUnido() {
+        if (uniendoPdf) return
+        uniendoPdf = true
+        status.text = "Uniendo todos los informes en un solo PDF..."
+        val orden = listaDni.toList()
+
+        Thread {
+            val resultado = PdfUnido.generar(applicationContext, orden)
+
             runOnUiThread {
-                nextButton.isEnabled = true
+                uniendoPdf = false
+                status.text = resultado.mensaje
+                Toast.makeText(this, resultado.mensaje, Toast.LENGTH_LONG).show()
+
+                resultado.uri?.let { uri ->
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, "application/pdf")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        startActivity(intent)
+                    } catch (_: Exception) {
+                        // El archivo queda disponible igualmente en Descargas.
+                    }
+                }
             }
+        }.start()
+    }
+
+    private fun guardarDiagnosticoEnDescargas(contenido: String) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
+            throw IllegalStateException(
+                "Se necesita Android 10 o superior para guardar el diagnóstico de esta forma."
+            )
+        }
+
+        val valores = android.content.ContentValues().apply {
+            put(
+                android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+                "diagnostico_higa_${System.currentTimeMillis()}.txt"
+            )
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+            put(
+                android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                Environment.DIRECTORY_DOWNLOADS
+            )
+            put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+
+        val uri = contentResolver.insert(
+            android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            valores
+        ) ?: throw IllegalStateException("No se pudo crear el archivo.")
+
+        try {
+            contentResolver.openOutputStream(uri)?.use { salida ->
+                salida.write(contenido.toByteArray(Charsets.UTF_8))
+            } ?: throw IllegalStateException("No se pudo escribir el archivo.")
+
+            val finalizado = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            contentResolver.update(uri, finalizado, null, null)
+        } catch (e: Exception) {
+            contentResolver.delete(uri, null, null)
+            throw e
         }
     }
 
 
     private fun limpiarDatosSesion() {
-        try {
-            val pdfs = JSONArray(preferencias.getString("lista", "[]"))
-            val ids = mutableListOf<Long>()
-
-            for (i in 0 until pdfs.length()) {
-                val id = pdfs.optJSONObject(i)?.optLong("id", -1L) ?: -1L
-                if (id > 0) ids.add(id)
-            }
-
-            if (ids.isNotEmpty()) {
-                val gestor = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-                gestor.remove(*ids.toLongArray())
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-
         try {
             contentResolver.delete(
                 android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,

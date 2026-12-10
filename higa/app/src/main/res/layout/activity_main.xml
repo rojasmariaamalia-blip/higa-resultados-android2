@@ -4,6 +4,12 @@
     android:orientation="vertical"
     android:padding="12dp">
 
+    <Button
+        android:id="@+id/accessHigaButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="ACCESO HIGA" />
+
     <EditText
         android:id="@+id/dniInput"
         android:layout_width="match_parent"
@@ -44,6 +50,12 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="PDF descargados" />
+
+    <Button
+        android:id="@+id/mergedPdfButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="PDF unido (todos los informes)" />
 
     <ProgressBar
         android:id="@+id/progressBar"
