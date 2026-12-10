@@ -124,16 +124,47 @@ closePdfButton.visibility = android.view.View.GONE
 dni = findViewById(R.id.dniInput)
         from = findViewById(R.id.fromDate)
         to = findViewById(R.id.toDate)
+        completarFechasPorDefecto(soloVacias = false)
         status = findViewById(R.id.status)
         nextButton = findViewById(R.id.nextButton)
         pdfTable = findViewById(R.id.pdfTable)
         resultsTable = findViewById(R.id.resultsTable)
         determinationsTable = findViewById(R.id.determinationsTable)
 
-        findViewById<Button>(R.id.downloadResultsButton)
-            .setOnClickListener {
+        // Oculta los botones de PDF (ya no se usan: los PDF se borran al leerlos).
+        findViewById<Button>(R.id.pdfListButton).visibility = android.view.View.GONE
+        findViewById<Button>(R.id.mergedPdfButton).visibility = android.view.View.GONE
+
+        // Crea el botón de mail justo debajo de SIGUIENTE DNI.
+        val botonMail = Button(this)
+        (nextButton.parent as? ViewGroup)?.let { contenedor ->
+            contenedor.addView(
+                botonMail,
+                contenedor.indexOfChild(nextButton) + 1,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+
+        // Tocar: enviar el CSV por mail. Mantener apretado: cambiar el mail.
+        botonMail.apply {
+            text = "Enviar resultados por mail"
+            setOnClickListener {
                 descargarResultadosCsv()
+                enviarCsvPorMail()
             }
+            setOnLongClickListener {
+                pedirMailDestino { }
+                true
+            }
+        }
+
+        findViewById<Button>(R.id.downloadResultsButton).setOnClickListener {
+            descargarResultadosCsv()
+            enviarCsvPorMail()
+        }
 
         findViewById<Button>(R.id.mergedPdfButton).setOnClickListener {
             generarPdfUnido()
@@ -181,10 +212,13 @@ dni = findViewById(R.id.dniInput)
                 view: WebView?,
                 pageUrl: String?
             ) {
-                status.text = "Página HIGA cargada"
+                if (paso == Paso.NADA && !pendienteConsultar) {
+                    status.text = "Página HIGA cargada"
+                }
                 if (view != null) {
                     completarFormularioLoginReal(view, pageUrl)
                 }
+                alTerminarCargaPrincipal(pageUrl)
             }
         }
 
@@ -223,6 +257,8 @@ dni = findViewById(R.id.dniInput)
                     nombre
                 )
 
+                ultimaDescargaMs = System.currentTimeMillis()
+
                 val gestor = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
                 val downloadId = gestor.enqueue(solicitud)
                 guardarPdfRegistro(downloadId, nombre)
@@ -258,17 +294,24 @@ dni = findViewById(R.id.dniInput)
         nuevoPdfWeb.settings.javaScriptEnabled = true
         nuevoPdfWeb.settings.domStorageEnabled = true
 
-        var intentoDeSeleccionPdf = false
+        val aperturaMs = System.currentTimeMillis()
         var intentosBusquedaPdf = 0
+        var busquedaIniciada = false
 
         nuevoPdfWeb.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, pageUrl: String?) {
-                if (view == null) return
+                if (view == null || busquedaIniciada) return
+                busquedaIniciada = true
 
                 val handler = android.os.Handler(mainLooper)
 
                 fun buscarYSeleccionarPdf() {
-                    if (intentoDeSeleccionPdf) return
+                    // Si ya empezó una descarga desde que se abrió esta ventana, listo.
+                    if (ultimaDescargaMs > aperturaMs) {
+                        status.text = "Descargando informe…"
+                        return
+                    }
+                    if (pdfWeb !== view) return
 
                     intentosBusquedaPdf++
 
@@ -276,106 +319,78 @@ dni = findViewById(R.id.dniInput)
                         """
                         (function() {
                             try {
-                                var elementos = Array.from(document.querySelectorAll(
-                                    'a, button, input, [role="button"], [onclick], img'
-                                ));
+                                var docs = [document];
+                                // También busca dentro de iframes de la misma página.
+                                Array.from(document.querySelectorAll('iframe,frame')).forEach(function(f) {
+                                    try { if (f.contentDocument) docs.push(f.contentDocument); } catch (_) {}
+                                });
 
                                 function textoDe(e) {
                                     return (
-                                        e.innerText ||
-                                        e.value ||
+                                        e.innerText || e.value ||
                                         e.getAttribute('aria-label') ||
                                         e.getAttribute('title') ||
-                                        e.getAttribute('alt') ||
-                                        ''
-                                    ).trim().replace(/\s+/g, ' ');
+                                        e.getAttribute('alt') || ''
+                                    ).trim().replace(/\s+/g, ' ').toUpperCase();
                                 }
 
-                                var candidatos = elementos.filter(function(e) {
-                                    if (e.offsetParent === null) return false;
+                                function visible(e) {
+                                    return !!(e.getClientRects().length) && !e.disabled;
+                                }
 
-                                    var texto = textoDe(e).toUpperCase();
-                                    var etiqueta = (
-                                        (e.id || '') + ' ' +
-                                        (typeof e.className === 'string' ? e.className : '') + ' ' +
-                                        (e.getAttribute('title') || '') + ' ' +
-                                        (e.getAttribute('aria-label') || '') + ' ' +
-                                        (e.getAttribute('alt') || '')
-                                    ).toUpperCase();
-
-                                    return (
-                                        texto === 'PDF' ||
-                                        texto.includes('PDF') ||
-                                        etiqueta.includes('PDF') ||
-                                        etiqueta.includes('INFORME') ||
-                                        etiqueta.includes('IMPRIM')
-                                    );
+                                var controles = [];
+                                docs.forEach(function(d) {
+                                    Array.from(d.querySelectorAll(
+                                        'a, button, input[type=button], input[type=submit], [role="button"], [onclick]'
+                                    )).forEach(function(e) {
+                                        if (visible(e) && controles.indexOf(e) < 0) controles.push(e);
+                                    });
                                 });
 
-                                if (candidatos.length === 1) {
-                                    var objetivo = candidatos[0];
-                                    objetivo.click();
+                                // 1º: el control cuyo texto es exactamente "PDF".
+                                var objetivo = controles.find(function(e) {
+                                    return textoDe(e) === 'PDF';
+                                });
 
-                                    return JSON.stringify({
-                                        estado: 'PDF_SELECCIONADO',
-                                        tag: objetivo.tagName,
-                                        texto: textoDe(objetivo).slice(0, 80)
+                                // 2º: un control que diga PDF pero no IMPRIMIR.
+                                if (!objetivo) {
+                                    objetivo = controles.find(function(e) {
+                                        var t = textoDe(e);
+                                        return t.indexOf('PDF') >= 0 && t.indexOf('IMPRIM') < 0 && t.length <= 20;
                                     });
                                 }
 
-                                return JSON.stringify({
-                                    estado: candidatos.length === 0
-                                        ? 'PDF_NO_ENCONTRADO'
-                                        : 'VARIOS_CANDIDATOS',
-                                    cantidad: candidatos.length,
-                                    candidatos: candidatos.slice(0, 10).map(function(e) {
-                                        return {
-                                            tag: e.tagName,
-                                            texto: textoDe(e).slice(0, 80),
-                                            id: e.id || '',
-                                            clase: typeof e.className === 'string'
-                                                ? e.className.slice(0, 120)
-                                                : ''
-                                        };
-                                    })
-                                });
+                                if (!objetivo) {
+                                    return JSON.stringify({estado: 'PDF_NO_ENCONTRADO', controles: controles.length});
+                                }
+
+                                objetivo.scrollIntoView({block: 'center'});
+                                objetivo.click();
+                                return JSON.stringify({estado: 'PDF_CLIC', tag: objetivo.tagName});
                             } catch (e) {
-                                return JSON.stringify({
-                                    estado: 'ERROR',
-                                    mensaje: String(e)
-                                });
+                                return JSON.stringify({estado: 'ERROR', mensaje: String(e)});
                             }
                         })();
                         """.trimIndent()
                     ) { resultado ->
+                        val limpio = resultado ?: ""
 
-                        val limpio = resultado
-                            ?.replace("\\\\", "")
-                            ?.trim('"')
-                            ?: ""
-
-                        if (limpio.contains("PDF_SELECCIONADO")) {
-                            intentoDeSeleccionPdf = true
-                            status.text = "Botón PDF seleccionado."
-                            return@evaluateJavascript
+                        if (limpio.contains("PDF_CLIC")) {
+                            status.text = "Tocando PDF automáticamente…"
                         }
 
-                        if (intentosBusquedaPdf < 10) {
-                            handler.postDelayed(
-                                { buscarYSeleccionarPdf() },
-                                1000
-                            )
-                        } else {
+                        // Vuelve a revisar en 2,5 s: si la descarga no empezó
+                        // (por ejemplo, la página seguía "Procesando"), intenta de nuevo.
+                        if (intentosBusquedaPdf < 12) {
+                            handler.postDelayed({ buscarYSeleccionarPdf() }, 2500)
+                        } else if (ultimaDescargaMs <= aperturaMs) {
                             status.text =
-                                "No se pudo localizar automáticamente el botón PDF."
+                                "No se pudo tocar PDF automáticamente. Tocalo a mano."
                         }
                     }
                 }
 
-                handler.postDelayed(
-                    { buscarYSeleccionarPdf() },
-                    1500
-                )
+                handler.postDelayed({ buscarYSeleccionarPdf() }, 1500)
             }
         }
 
@@ -400,7 +415,7 @@ dni = findViewById(R.id.dniInput)
             if (pdfWeb === nuevoPdfWeb) {
                 closePdfButton.performClick()
             }
-        }, 10000)
+        }, 45000)
 
         transporte.webView = nuevoPdfWeb
         mensaje.sendToTarget()
@@ -1112,6 +1127,9 @@ dni = findViewById(R.id.dniInput)
         )
         actualizarTablaDeterminaciones()
 
+        // Ya se pasaron los resultados al CSV: borra el PDF para no llenar Descargas.
+        borrarPdfDescargado(downloadId)
+
     }
 
 
@@ -1144,6 +1162,25 @@ dni = findViewById(R.id.dniInput)
             """(\d{2}/\d{2}/\d{2,4}\s+\d{2}:\d{2}:\d{2})"""
         ).find(texto)?.groupValues?.get(1).orEmpty()
 
+        // "Fecha Ingreso 01/12/2026 10:15" del encabezado del informe.
+        // 1º: la fecha que sigue a la etiqueta "Fecha Ingreso" (aunque el PDF
+        //     la ponga unas líneas más abajo).
+        // 2º: si no, la primera fecha con hora sin segundos (dd/mm/aaaa hh:mm).
+        //     Es la de ingreso: la de impresión tiene segundos y la de
+        //     nacimiento no tiene hora.
+        val patronFechaHora = """\d{1,2}/\d{1,2}/\d{4}\s+\d{1,2}:\d{2}(?!:\d)"""
+        val textoPlano = texto.replace('\u00A0', ' ')
+
+        val fechaIngreso = (
+            Regex(
+                """F\s*e\s*c\s*h\s*a\s*(?:de\s*)?I\s*n\s*g\s*r\s*e\s*s\s*o[\s\S]{0,400}?($patronFechaHora)""",
+                RegexOption.IGNORE_CASE
+            ).find(textoPlano)?.groupValues?.get(1)
+                ?: Regex(patronFechaHora).find(textoPlano)?.value
+            ).orEmpty()
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+
         fun agregar(
             analisis: String,
             determinacion: String,
@@ -1157,6 +1194,7 @@ dni = findViewById(R.id.dniInput)
                 put("dni", dniPaciente)
                 put("fecha", fechaInforme)
                 put("fechaHora", fechaHora)
+                put("fechaIngreso", fechaIngreso)
                 put("archivo", nombreArchivo)
                 put("analisis", analisis)
                 put("determinacion", determinacion)
@@ -1198,10 +1236,33 @@ dni = findViewById(R.id.dniInput)
                 RegexOption.IGNORE_CASE
             )
 
-            val resultadoCarga = patronResultado
+            var resultadoCarga = patronResultado
                 .find(normalizado)
                 ?.groupValues?.get(1)
+                ?.trim()
                 .orEmpty()
+
+            // Si no vino como número, busca un resultado escrito con palabras
+            // o con < / > en las líneas que siguen a "HIV CARGA VIRAL".
+            if (resultadoCarga.isEmpty()) {
+                val inicio = lineas.indexOfFirst {
+                    it.contains("HIV CARGA VIRAL", ignoreCase = true)
+                }
+                val ventana = lineas
+                    .drop(maxOf(inicio, 0))
+                    .takeWhile { !it.contains("Interpretación", ignoreCase = true) }
+                    .take(10)
+                    .filterNot { it.contains("Rango", ignoreCase = true) }
+                    .joinToString(" ")
+
+                resultadoCarga = Regex(
+                    """(no\s+detectable|indetectable|detectable|[<>]\s*[0-9][0-9.,]*)""",
+                    RegexOption.IGNORE_CASE
+                ).find(ventana)?.groupValues?.get(1)?.trim().orEmpty()
+            }
+
+            // Nunca dejar la celda vacía: así se nota que hay que mirar el PDF.
+            if (resultadoCarga.isEmpty()) resultadoCarga = "VER PDF"
 
             val patronRango = Regex(
                 """Rango de Cuantificación\s*([0-9][0-9.]*\s*[-–]\s*[0-9][0-9.]*\s*copias\s*/\s*ml)""",
@@ -1605,28 +1666,27 @@ dni = findViewById(R.id.dniInput)
                 )
             )
 
-        val contenido = buildString {
-            append("DNI;Fecha;ID informe;Análisis;Determinación;Resultado;Unidad;Intervalo de referencia;Interpretación\n")
+        val encabezados = listOf(
+            "DNI", "Fecha de ingreso", "Análisis", "Determinación",
+            "Resultado", "Unidad", "Intervalo de referencia", "Interpretación"
+        )
 
-            for (fila in filasOrdenadas) {
+        val filas = filasOrdenadas.map { fila ->
+            fun campo(nombre: String) = fila.optString(nombre, "")
+                .replace("\n", " ")
+                .replace("\r", " ")
+                .trim()
 
-                fun campo(nombre: String): String {
-                    return fila.optString(nombre, "")
-                        .replace("\"", "\"\"")
-                        .replace("\n", " ")
-                        .replace("\r", " ")
-                }
-
-                append("\"${campo("dni")}\";")
-                append("\"${campo("fecha")}\";")
-                append("\"${campo("downloadId")}\";")
-                append("\"${campo("analisis")}\";")
-                append("\"${campo("determinacion")}\";")
-                append("\"${campo("resultado")}\";")
-                append("\"${campo("unidad")}\";")
-                append("\"${campo("referencia")}\";")
-                append("\"${campo("interpretacion")}\"\n")
-            }
+            listOf(
+                campo("dni"),
+                campo("fechaIngreso").ifEmpty { "SIN DATO" },
+                campo("analisis"),
+                campo("determinacion"),
+                campo("resultado"),
+                campo("unidad"),
+                campo("referencia"),
+                campo("interpretacion")
+            )
         }
 
         try {
@@ -1647,11 +1707,11 @@ dni = findViewById(R.id.dniInput)
 
             val resolver = contentResolver
 
-            // Reemplaza la versión anterior del CSV en Descargas.
+            // Reemplaza la versión anterior en Descargas (y el CSV viejo, si quedó).
             resolver.delete(
                 android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                "${android.provider.MediaStore.Downloads.DISPLAY_NAME} = ?",
-                arrayOf(nombreArchivo)
+                "${android.provider.MediaStore.Downloads.DISPLAY_NAME} IN (?, ?)",
+                arrayOf(nombreArchivo, "resultados_higa.xlsx")
             )
 
             val uri = resolver.insert(
@@ -1668,10 +1728,17 @@ dni = findViewById(R.id.dniInput)
                 return
             }
 
+            fun celda(valor: String) = "\"" + valor.replace("\"", "\"\"") + "\""
+            val contenido = buildString {
+                append(encabezados.joinToString(",") { celda(it) }).append("\r\n")
+                filas.forEach { fila ->
+                    append(fila.joinToString(",") { celda(it) }).append("\r\n")
+                }
+            }
+
             resolver.openOutputStream(uri)?.use { salida ->
-                salida.write(
-                    ("\uFEFF" + contenido).toByteArray(Charsets.UTF_8)
-                )
+                // La marca inicial (BOM) hace que se vean bien los acentos.
+                salida.write(("\uFEFF" + contenido).toByteArray(Charsets.UTF_8))
             }
 
             valores.clear()
@@ -1680,6 +1747,7 @@ dni = findViewById(R.id.dniInput)
                 0
             )
             resolver.update(uri, valores, null, null)
+            ultimoCsvUri = uri
 
 
         } catch (e: Exception) {
@@ -1775,16 +1843,20 @@ dni = findViewById(R.id.dniInput)
     }
 
 
+    /** Rango por defecto: desde hace dos meses hasta hoy. */
+    private fun completarFechasPorDefecto(soloVacias: Boolean) {
+        val formato = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.US)
+        val hoy = java.util.Calendar.getInstance()
+        val haceDosMeses = (hoy.clone() as java.util.Calendar).apply {
+            add(java.util.Calendar.MONTH, -2)
+        }
+        if (!soloVacias || from.text.isBlank()) from.setText(formato.format(haceDosMeses.time))
+        if (!soloVacias || to.text.isBlank()) to.setText(formato.format(hoy.time))
+    }
+
     private fun iniciarConsultas() {
-        from.setText("01/01/${java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)}")
-to.setText(
-    String.format(
-        "%02d/%02d/%04d",
-        java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_MONTH),
-        java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1,
-        java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
-    )
-)
+        // Si alguna fecha quedó vacía, usa el rango por defecto: hoy y dos meses atrás.
+        completarFechasPorDefecto(soloVacias = true)
 
         val dniPegados = dni.text.toString()
             .split(Regex("[\\r\\n\\t ,;|]+"))
@@ -1821,7 +1893,12 @@ to.setText(
         if (indiceActual >= listaDni.size) {
             status.text = "Consultas terminadas: ${listaDni.size}"
             nextButton.isEnabled = false
-            generarPdfUnido()
+            status.text = "Listo: ${listaDni.size} DNI consultados. Preparando el mail…"
+            // Espera a que se termine de leer el último PDF y abre el mail.
+            android.os.Handler(mainLooper).postDelayed({
+                descargarResultadosCsv()
+                enviarCsvPorMail()
+            }, 5000)
             return
         }
 
@@ -1829,7 +1906,7 @@ to.setText(
         consultarActual()
     }
 
-    private fun consultarActual() {
+    private fun completarYBuscar() {
 
         val documento = listaDni[indiceActual]
         val fechaDesde = from.text.toString().trim()
@@ -1972,159 +2049,504 @@ to.setText(
             })();
         """.trimIndent()
 
-        web.evaluateJavascript(javascript) {
-            android.os.Handler(mainLooper).postDelayed({
-                web.evaluateJavascript(
-                    """
-                    (function() {
-                        function inspeccionar(doc, origen) {
-                            if (!doc) {
-                                return {origen: origen, error: "sin acceso"};
-                            }
-
-                            var visibles = function(e) {
-                                return !!(e.getClientRects().length);
-                            };
-
-                            var selectores = [
-                                'a', 'button', 'input', 'div', 'span',
-                                'svg', 'path', 'img',
-                                '[onclick]', '[role]', '[tabindex]'
-                            ].join(',');
-
-                            var elementos = [...doc.querySelectorAll(selectores)];
-
-                            var candidatos = elementos.filter(function(e) {
-                                if (!visibles(e)) return false;
-
-                                var estilo = '';
-                                try {
-                                    estilo = doc.defaultView.getComputedStyle(e).cursor;
-                                } catch (_) {}
-
-                                var tieneEvento = e.hasAttribute('onclick');
-                                var tieneRol = !!e.getAttribute('role');
-                                var tieneTab = e.hasAttribute('tabindex');
-                                var cursorActivo = estilo === 'pointer';
-                                var dentroDeControl = !!e.closest(
-                                    'a,button,[role="button"],[onclick]'
-                                );
-
-                                return tieneEvento || tieneRol ||
-                                    tieneTab || cursorActivo || dentroDeControl;
-                            });
-
-                            return {
-                                origen: origen,
-                                totalVisibles: [...doc.querySelectorAll('*')]
-                                    .filter(visibles).length,
-                                candidatos: candidatos.slice(0, 25).map(function(e) {
-                                    var padre = e.closest(
-                                        'a,button,[role="button"],[onclick]'
-                                    );
-
-                                    return {
-                                        tag: e.tagName,
-                                        id: (e.id || '').substring(0, 60),
-                                        clase: (
-                                            typeof e.className === 'string'
-                                                ? e.className : ''
-                                        ).substring(0, 80),
-                                        rol: e.getAttribute('role') || '',
-                                        titulo: (
-                                            e.getAttribute('aria-label') ||
-                                            e.getAttribute('title') ||
-                                            e.getAttribute('alt') || ''
-                                        ).substring(0, 50),
-                                        cursor: (function() {
-                                            try {
-                                                return doc.defaultView
-                                                    .getComputedStyle(e).cursor;
-                                            } catch (_) { return ''; }
-                                        })(),
-                                        controlPadre: padre
-                                            ? padre.tagName + '.' +
-                                              (typeof padre.className === 'string'
-                                                ? padre.className.substring(0, 50) : '')
-                                            : ''
-                                    };
-                                })
-                            };
-                        }
-
-                        var frames = [...document.querySelectorAll('iframe,frame')]
-                            .map(function(f, i) {
-                                var origen = '';
-                                try {
-                                    origen = new URL(f.src, location.href).origin;
-                                } catch (_) {}
-
-                                var acceso = false;
-                                try {
-                                    acceso = !!f.contentDocument;
-                                } catch (_) {}
-
-                                var r = f.getBoundingClientRect();
-
-                                return {
-                                    indice: i,
-                                    id: f.id || '',
-                                    nombre: f.name || '',
-                                    titulo: f.title || '',
-                                    ancho: Math.round(r.width),
-                                    alto: Math.round(r.height),
-                                    origen: origen,
-                                    src: (function() {
-                                        try {
-                                            return new URL(f.src, location.href).href;
-                                        } catch (_) {
-                                            return '';
-                                        }
-                                    })(),
-                                    ruta: (function() {
-                                        try {
-                                            return new URL(f.src, location.href).pathname;
-                                        } catch (_) {
-                                            return '';
-                                        }
-                                    })(),
-                                    acceso: acceso
-                                };
-                            });
-
-                        return JSON.stringify({
-                            principal: inspeccionar(document, 'principal'),
-                            iframes: frames
-                        });
-                    })();
-                    """.trimIndent()
-                ) { dom ->
-                    val diagnostico = try {
-                        val limpio = dom
-                            ?.removePrefix("\\\"")
-                            ?.removeSuffix("\\\"")
-                            ?.replace("\\\\", "")
-                            ?: ""
-
-                        "Controles PDF detectados:\\n" + limpio
-                    } catch (e: Exception) {
-                        "No se pudo obtener el diagnóstico técnico."
-                    }
-
-                    try {
-                        guardarDiagnosticoEnDescargas(diagnostico)
-                        status.text = "Diagnóstico completo guardado en Descargas/diagnostico_higa_[hora].txt"
-                    } catch (e: Exception) {
-                        status.text = "No se pudo guardar el diagnóstico: ${e.message}"
-                    }
-
-                    nextButton.isEnabled = indiceActual < listaDni.size - 1
-                }
-            }, 9000)
+        // Guarda cómo estaba el recuadro del laboratorio antes de buscar,
+        // para darse cuenta cuando aparece la lista nueva.
+        leerSrcIframe { antes ->
+            srcAntesDeBuscar = antes
+            web.evaluateJavascript(javascript) {
+                paso = Paso.ESPERANDO_LISTA
+                intentosPaso = 0
+                programarPaso(2500)
+            }
         }
     }
 
+    // =====================================================================
+    //  CONSULTA AUTOMÁTICA
+    //  La lista de análisis está en un recuadro (iframe) de otro servidor
+    //  del HIGA, y desde la página principal no se puede tocar nada adentro.
+    //  Por eso la app abre directamente la dirección de ese recuadro y ahí
+    //  toca sola: el ícono PDF de cada orden -> el botón PDF -> la siguiente.
+    // =====================================================================
+
+    private enum class Paso { NADA, ESPERANDO_LISTA, LISTA, ESPERANDO_INFORME, ESPERANDO_DESCARGA }
+
+    private var paso = Paso.NADA
+    private var labSrc = ""
+    private var srcAntesDeBuscar = ""
+    private var ordenIndice = 0
+    private var totalOrdenes = -1
+    private var intentosPaso = 0
+    private var clicsPdf = 0
+    private var marcaClic = 0L
+    private var pendienteConsultar = false
+    private var generacionAuto = 0
+    private val manejadorAuto by lazy { android.os.Handler(mainLooper) }
+
+    private fun consultarActual() {
+        generacionAuto++
+        paso = Paso.NADA
+        manejadorAuto.removeCallbacksAndMessages(null)
+        nextButton.isEnabled = true // respaldo manual
+
+        status.text = "Consultando registro ${indiceActual + 1} de ${listaDni.size}"
+
+        // Si estamos en la lista del laboratorio, primero vuelve a la búsqueda.
+        if (web.url?.contains("consulta-resultados") != true) {
+            pendienteConsultar = true
+            web.visibility = android.view.View.VISIBLE
+            web.loadUrl(url)
+            return
+        }
+        completarYBuscar()
+    }
+
+    /** Se llama desde onPageFinished del WebView principal. */
+    private fun alTerminarCargaPrincipal(pageUrl: String?) {
+        val direccion = pageUrl ?: return
+
+        if (pendienteConsultar && direccion.contains("consulta-resultados")) {
+            pendienteConsultar = false
+            val g = generacionAuto
+            manejadorAuto.postDelayed({ if (g == generacionAuto) completarYBuscar() }, 1500)
+            return
+        }
+
+        if (paso == Paso.LISTA && direccion.contains("consultaresultadoexterno", ignoreCase = true)) {
+            intentosPaso = 0
+            programarPaso(1500)
+        }
+    }
+
+    private fun programarPaso(ms: Long) {
+        val g = generacionAuto
+        manejadorAuto.removeCallbacksAndMessages(null)
+        manejadorAuto.postDelayed({ if (g == generacionAuto) pasoAuto() }, ms)
+    }
+
+    private fun textoJs(resultado: String?): String = try {
+        org.json.JSONTokener(resultado ?: "null").nextValue() as? String ?: ""
+    } catch (e: Exception) {
+        ""
+    }
+
+    private fun objetoJs(resultado: String?): JSONObject = try {
+        JSONObject(textoJs(resultado))
+    } catch (e: Exception) {
+        JSONObject()
+    }
+
+    private fun leerSrcIframe(alTerminar: (String) -> Unit) {
+        web.evaluateJavascript(
+            """
+            (function() {
+                var f = document.getElementById('frame-laboratorio') ||
+                        document.querySelector('iframe[src*="consultaresultado"]') ||
+                        document.querySelector('iframe');
+                return f ? (f.src || '') : '';
+            })();
+            """.trimIndent()
+        ) { alTerminar(textoJs(it)) }
+    }
+
+    private fun pasoAuto() {
+        intentosPaso++
+
+        when (paso) {
+            Paso.NADA -> return
+
+            // 1. Esperar a que el HIGA cargue la lista de órdenes del paciente.
+            Paso.ESPERANDO_LISTA -> leerSrcIframe { src ->
+                val esLista = src.contains("consultaresultadoexterno", ignoreCase = true)
+                val esNueva = src != srcAntesDeBuscar || intentosPaso >= 4
+
+                if (esLista && esNueva) {
+                    labSrc = src
+                    ordenIndice = 0
+                    totalOrdenes = -1
+                    intentosPaso = 0
+                    paso = Paso.LISTA
+                    web.loadUrl(labSrc)
+                    programarPaso(8000) // por si la carga no avisa
+                } else if (intentosPaso < 12) {
+                    programarPaso(1500)
+                } else {
+                    falloAuto("No apareció la lista de análisis.")
+                }
+            }
+
+            // 2. Tocar el ícono PDF de la orden que toca.
+            Paso.LISTA -> web.evaluateJavascript(jsTocarOrden(ordenIndice)) { r ->
+                val res = objetoJs(r)
+                when (res.optString("estado")) {
+                    "CLIC" -> {
+                        totalOrdenes = res.optInt("total", 1)
+                        status.text = "DNI ${indiceActual + 1} de ${listaDni.size}: " +
+                            "abriendo orden ${ordenIndice + 1} de $totalOrdenes"
+                        marcaClic = System.currentTimeMillis()
+                        clicsPdf = 0
+                        intentosPaso = 0
+                        paso = Paso.ESPERANDO_INFORME
+                        programarPaso(2500)
+                    }
+                    "FIN" -> terminarDni()
+                    "SIN_ORDENES" ->
+                        if (intentosPaso >= 4) terminarDni("sin análisis en esas fechas")
+                        else programarPaso(1500)
+                    else ->
+                        if (intentosPaso < 10) programarPaso(1500)
+                        else falloAuto("No encontré las órdenes en la lista.")
+                }
+            }
+
+            // 3. En el informe: tocar el botón PDF.
+            Paso.ESPERANDO_INFORME -> {
+                // Algunos íconos descargan directo, sin pasar por el informe.
+                if (ultimaDescargaMs >= marcaClic) {
+                    informeDescargado()
+                    return
+                }
+                web.evaluateJavascript(JS_TOCAR_PDF) { r ->
+                    if (objetoJs(r).optString("estado") == "CLIC") {
+                        clicsPdf++
+                        marcaClic = System.currentTimeMillis()
+                        intentosPaso = 0
+                        paso = Paso.ESPERANDO_DESCARGA
+                        status.text = "Descargando informe ${ordenIndice + 1} de $totalOrdenes…"
+                        programarPaso(2000)
+                    } else if (intentosPaso < 15) {
+                        programarPaso(2000)
+                    } else {
+                        falloAuto("No apareció el botón PDF del informe.")
+                    }
+                }
+            }
+
+            // 4. Confirmar que empezó la descarga.
+            Paso.ESPERANDO_DESCARGA -> when {
+                ultimaDescargaMs >= marcaClic -> informeDescargado()
+                intentosPaso < 5 -> programarPaso(2000)
+                clicsPdf < 3 -> {
+                    // La página seguía "Procesando": vuelve a tocar PDF.
+                    intentosPaso = 0
+                    paso = Paso.ESPERANDO_INFORME
+                    marcaClic = System.currentTimeMillis()
+                    programarPaso(500)
+                }
+                else -> falloAuto("Toqué PDF pero no empezó la descarga.")
+            }
+        }
+    }
+
+    private fun informeDescargado() {
+        ordenIndice++
+        intentosPaso = 0
+
+        if (totalOrdenes in 1..ordenIndice) {
+            terminarDni()
+            return
+        }
+
+        // Espera a que la app lea el PDF y vuelve a la lista para la orden siguiente.
+        paso = Paso.LISTA
+        val g = generacionAuto
+        manejadorAuto.removeCallbacksAndMessages(null)
+        manejadorAuto.postDelayed({
+            if (g == generacionAuto) {
+                web.loadUrl(labSrc)
+                programarPaso(8000)
+            }
+        }, 4000)
+    }
+
+    private fun terminarDni(detalle: String = "") {
+        paso = Paso.NADA
+        val extra = if (detalle.isNotEmpty()) " ($detalle)" else ""
+        status.text = "DNI ${indiceActual + 1} de ${listaDni.size} listo$extra"
+        val g = generacionAuto
+        manejadorAuto.removeCallbacksAndMessages(null)
+        manejadorAuto.postDelayed({ if (g == generacionAuto) siguienteDni() }, 3000)
+    }
+
+    private fun falloAuto(motivo: String) {
+        paso = Paso.NADA
+        manejadorAuto.removeCallbacksAndMessages(null)
+        nextButton.isEnabled = true
+        status.text = "$motivo Tocá los botones a mano y después SIGUIENTE DNI."
+
+        // Guarda qué controles había en pantalla, para poder corregirlo.
+        web.evaluateJavascript(JS_DIAGNOSTICO_LAB) { r ->
+            try {
+                guardarDiagnosticoEnDescargas(
+                    "Paso fallido: $motivo\nURL: ${web.url}\n" + textoJs(r)
+                )
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+    }
+
+    // ---------- Envío por mail ----------
+
+    private var ultimoCsvUri: Uri? = null
+
+    private val configuracion by lazy {
+        getSharedPreferences("configuracion", MODE_PRIVATE)
+    }
+
+    /** Pide el mail de destino y lo guarda para las próximas veces. */
+    private fun pedirMailDestino(alGuardar: (String) -> Unit) {
+        val campo = EditText(this).apply {
+            hint = "nombre@ejemplo.com"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            setText(configuracion.getString("mail_destino", ""))
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("¿A qué mail mando los resultados?")
+            .setView(campo)
+            .setPositiveButton("Guardar") { _, _ ->
+                val mail = campo.text.toString().trim()
+                if (android.util.Patterns.EMAIL_ADDRESS.matcher(mail).matches()) {
+                    configuracion.edit().putString("mail_destino", mail).apply()
+                    Toast.makeText(this, "Mail guardado: $mail", Toast.LENGTH_SHORT).show()
+                    alGuardar(mail)
+                } else {
+                    Toast.makeText(this, "Ese mail no parece válido", Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    /** Abre la app de correo con el CSV adjunto, listo para tocar Enviar. */
+    private fun enviarCsvPorMail() {
+        val uri = ultimoCsvUri
+        if (uri == null) {
+            Toast.makeText(this, "Todavía no hay resultados para enviar", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        val mail = configuracion.getString("mail_destino", "").orEmpty()
+        if (mail.isEmpty()) {
+            pedirMailDestino { enviarCsvPorMail() }
+            return
+        }
+
+        val fecha = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.US)
+            .format(java.util.Date())
+
+        val mensaje = Intent(Intent.ACTION_SEND).apply {
+            type = "text/csv"
+            putExtra(Intent.EXTRA_EMAIL, arrayOf(mail))
+            putExtra(Intent.EXTRA_SUBJECT, "Resultados HIGA $fecha")
+            putExtra(
+                Intent.EXTRA_TEXT,
+                "Resultados de laboratorio del HIGA ($fecha): ${listaDni.size} DNI consultados."
+            )
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = android.content.ClipData.newRawUri("resultados", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        // Solo apps de correo (Gmail, Outlook…).
+        val soloCorreo = Intent(mensaje).apply {
+            selector = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:"))
+        }
+
+        try {
+            startActivity(soloCorreo)
+        } catch (e: android.content.ActivityNotFoundException) {
+            startActivity(Intent.createChooser(mensaje, "Enviar resultados"))
+        }
+    }
+
+    private fun borrarPdfDescargado(downloadId: Long) {
+        try {
+            val gestor = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+            gestor.remove(downloadId) // borra el archivo y lo saca de la lista de descargas
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    private fun hayDescargasPendientes(): Boolean {
+        val registros = JSONArray(preferencias.getString("lista", "[]"))
+        val ids = (0 until registros.length())
+            .map { registros.getJSONObject(it).optLong("id", -1L) }
+            .filter { it > 0 }
+        if (ids.isEmpty()) return false
+
+        val gestor = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+        val consulta = DownloadManager.Query().setFilterById(*ids.toLongArray())
+        gestor.query(consulta)?.use { cursor ->
+            val col = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
+            while (cursor.moveToNext()) {
+                val estado = if (col >= 0) cursor.getInt(col) else -1
+                if (estado == DownloadManager.STATUS_PENDING ||
+                    estado == DownloadManager.STATUS_RUNNING ||
+                    estado == DownloadManager.STATUS_PAUSED
+                ) return true
+            }
+        }
+        return false
+    }
+
+    private fun jsTocarOrden(indice: Int): String = """
+        (function(i) {
+            try {
+                function vis(e) { return !!(e.getClientRects().length); }
+
+                function controles(tr) {
+                    var lista = [];
+                    Array.from(tr.querySelectorAll(
+                        'a, button, img, input[type=image], [onclick], i, span, svg'
+                    )).forEach(function(e) {
+                        if (!vis(e)) return;
+                        var cursor = '';
+                        try { cursor = getComputedStyle(e).cursor; } catch (_) {}
+                        var sirve = e.tagName === 'A' || e.tagName === 'BUTTON' ||
+                            e.tagName === 'IMG' || e.tagName === 'INPUT' ||
+                            e.hasAttribute('onclick') || cursor === 'pointer';
+                        if (!sirve) return;
+                        var c = e.closest('a, button, [onclick]') || e;
+                        if (lista.indexOf(c) < 0) lista.push(c);
+                    });
+                    return lista;
+                }
+
+                var filas = Array.from(document.querySelectorAll('tr')).filter(function(tr) {
+                    var t = tr.innerText || '';
+                    return vis(tr) && !tr.querySelector('th') &&
+                        /\b\d{6,9}\b/.test(t) && !/DNI/i.test(t) &&
+                        controles(tr).length > 0;
+                });
+
+                if (filas.length === 0) {
+                    var hayEncabezado = /Orden/i.test(document.body ? document.body.innerText : '');
+                    return JSON.stringify({estado: hayEncabezado ? 'SIN_ORDENES' : 'NO_LISTA'});
+                }
+                if (i >= filas.length) {
+                    return JSON.stringify({estado: 'FIN', total: filas.length});
+                }
+
+                var cs = controles(filas[i]);
+                var objetivo = cs.find(function(e) {
+                    var h = (e.outerHTML || '').slice(0, 500).toLowerCase();
+                    return h.indexOf('pdf') >= 0 && h.indexOf('search') < 0 && h.indexOf('lupa') < 0;
+                });
+                // Si no lo reconoce por el nombre, usa el segundo ícono (el primero es la lupa).
+                if (!objetivo) objetivo = cs.length > 1 ? cs[1] : cs[0];
+
+                objetivo.scrollIntoView({block: 'center'});
+                objetivo.click();
+                return JSON.stringify({estado: 'CLIC', total: filas.length});
+            } catch (e) {
+                return JSON.stringify({estado: 'ERROR', mensaje: String(e)});
+            }
+        })($indice);
+    """.trimIndent()
+
+    private val JS_TOCAR_PDF = """
+        (function() {
+            try {
+                // Junta la página y todos los recuadros (iframes) que se puedan leer,
+                // porque la ventana "Seleccionar Pruebas a Imprimir" puede estar en uno.
+                var docs = [];
+                (function juntar(d, nivel) {
+                    if (!d || nivel > 4) return;
+                    docs.push(d);
+                    Array.from(d.querySelectorAll('iframe, frame')).forEach(function(f) {
+                        try { juntar(f.contentDocument, nivel + 1); } catch (_) {}
+                    });
+                })(document, 0);
+
+                function vis(e) { return !!(e.getClientRects().length) && !e.disabled; }
+                function texto(e) {
+                    return (e.innerText || e.value || e.getAttribute('title') || '')
+                        .trim().replace(/\s+/g, ' ').toUpperCase();
+                }
+
+                var objetivo = null;
+                docs.some(function(d) {
+                    var controles = Array.from(d.querySelectorAll(
+                        'a, button, input[type=button], input[type=submit], [role="button"], [onclick], span, div'
+                    )).filter(vis);
+                    // El elemento más chico que diga exactamente "PDF".
+                    var candidatos = controles.filter(function(e) { return texto(e) === 'PDF'; });
+                    candidatos.sort(function(a, b) {
+                        return a.getElementsByTagName('*').length - b.getElementsByTagName('*').length;
+                    });
+                    objetivo = candidatos[0] || null;
+                    return !!objetivo;
+                });
+
+                if (!objetivo) {
+                    return JSON.stringify({estado: 'NO', documentos: docs.length});
+                }
+
+                var boton = objetivo.closest('a, button, input, [role="button"], [onclick]') || objetivo;
+                boton.scrollIntoView({block: 'center'});
+
+                // Simula el toque completo (algunas páginas no reaccionan a un click simple).
+                var vista = boton.ownerDocument.defaultView || window;
+                ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].forEach(function(tipo) {
+                    try {
+                        boton.dispatchEvent(new vista.MouseEvent(tipo, {bubbles: true, cancelable: true, view: vista}));
+                    } catch (_) {}
+                });
+                boton.click();
+
+                return JSON.stringify({estado: 'CLIC', tag: boton.tagName});
+            } catch (e) {
+                return JSON.stringify({estado: 'ERROR', mensaje: String(e)});
+            }
+        })();
+    """.trimIndent()
+
+    private val JS_DIAGNOSTICO_LAB = """
+        (function() {
+            var controles = Array.from(document.querySelectorAll(
+                'tr, a, button, img, input, [onclick], [role="button"]'
+            )).filter(function(e) { return !!(e.getClientRects().length); })
+              .slice(0, 80)
+              .map(function(e) {
+                  return {
+                      tag: e.tagName,
+                      id: (e.id || '').slice(0, 40),
+                      clase: (typeof e.className === 'string' ? e.className : '').slice(0, 60),
+                      onclick: (e.getAttribute('onclick') || '').slice(0, 80),
+                      href: (e.getAttribute('href') || '').slice(0, 80),
+                      src: (e.getAttribute('src') || '').slice(-40),
+                      texto: (e.tagName === 'TR' ? '' : (e.innerText || e.value || '')).trim().slice(0, 15)
+                  };
+              });
+            var internos = [];
+            Array.from(document.querySelectorAll('iframe, frame')).forEach(function(f) {
+                try {
+                    var d = f.contentDocument;
+                    internos.push({
+                        src: (f.getAttribute('src') || '').slice(0, 80),
+                        botones: Array.from(d.querySelectorAll('a, button, input, [onclick]'))
+                            .slice(0, 40)
+                            .map(function(e) {
+                                return e.tagName + ' | ' + (e.id || '') + ' | ' +
+                                    (e.innerText || e.value || '').trim().slice(0, 15);
+                            })
+                    });
+                } catch (err) {
+                    internos.push({src: (f.getAttribute('src') || '').slice(0, 80), bloqueado: true});
+                }
+            });
+            return JSON.stringify({iframes: internos, controles: controles});
+        })();
+    """.trimIndent()
+
     private var uniendoPdf = false
+
+    // Momento de la última descarga iniciada (para saber si el clic en PDF funcionó).
+    private var ultimaDescargaMs = 0L
 
     private fun generarPdfUnido() {
         if (uniendoPdf) return
@@ -2133,6 +2555,14 @@ to.setText(
         val orden = listaDni.toList()
 
         Thread {
+            // Espera (hasta 60 s) a que terminen las descargas que falten.
+            var espera = 0
+            while (espera < 60 && hayDescargasPendientes()) {
+                Thread.sleep(1000)
+                espera++
+            }
+            Thread.sleep(2000)
+
             val resultado = PdfUnido.generar(applicationContext, orden)
 
             runOnUiThread {
@@ -2197,11 +2627,44 @@ to.setText(
 
 
     private fun limpiarDatosSesion() {
+        // 1. Todos los PDF que bajó la app (lab.adescargarinforme, etc.).
+        try {
+            val gestor = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+            val ids = mutableListOf<Long>()
+            gestor.query(DownloadManager.Query())?.use { cursor ->
+                val col = cursor.getColumnIndex(DownloadManager.COLUMN_ID)
+                while (cursor.moveToNext()) {
+                    if (col >= 0) ids.add(cursor.getLong(col))
+                }
+            }
+            if (ids.isNotEmpty()) gestor.remove(*ids.toLongArray())
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+
+        // 2. Diagnósticos y PDF unidos que haya creado la app.
+        try {
+            contentResolver.delete(
+                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                "${android.provider.MediaStore.Downloads.DISPLAY_NAME} LIKE ? OR " +
+                    "${android.provider.MediaStore.Downloads.DISPLAY_NAME} LIKE ?",
+                arrayOf("diagnostico_higa_%", "resultados_higa_%.pdf")
+            )
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+
+        // 3. El CSV (y el Excel, si quedó alguno).
         try {
             contentResolver.delete(
                 android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                 "${android.provider.MediaStore.Downloads.DISPLAY_NAME} = ?",
                 arrayOf("resultados_higa.csv")
+            )
+            contentResolver.delete(
+                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                "${android.provider.MediaStore.Downloads.DISPLAY_NAME} = ?",
+                arrayOf("resultados_higa.xlsx")
             )
         } catch (e: Exception) {
             e.printStackTrace()

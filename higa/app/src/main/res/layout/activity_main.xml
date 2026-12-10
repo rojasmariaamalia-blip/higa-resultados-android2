@@ -46,12 +46,20 @@
         android:enabled="false" />
 
     <Button
+        android:id="@+id/mailButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Enviar resultados por mail" />
+
+    <Button
+        android:visibility="gone"
         android:id="@+id/pdfListButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="PDF descargados" />
 
     <Button
+        android:visibility="gone"
         android:id="@+id/mergedPdfButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
