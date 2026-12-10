@@ -48,8 +48,8 @@ import java.util.Locale
  *  1. Se pegan los DNI y se toca INICIAR CONSULTAS.
  *  2. Para cada DNI la app busca en la intranet del HIGA, abre cada orden,
  *     toca PDF, lee el informe y lo borra.
- *  3. Los resultados se juntan en Descargas/resultados_higa.csv.
- *  4. Al terminar se abre el correo con el CSV adjunto.
+ *  3. Los resultados se juntan en la planilla Descargas/resultados_higa.xlsx.
+ *  4. Al terminar se abre el correo con la planilla adjunta.
  *  5. Al cerrar (y al abrir) la app se borra todo lo descargado.
  *
  * El archivo está ordenado en secciones:
@@ -57,7 +57,7 @@ import java.util.Locale
  *  - Acceso HIGA (usuario y contraseña)
  *  - Consulta automática
  *  - Descarga y lectura de informes
- *  - Resultados (CSV), ver y mandar por mail
+ *  - Resultados (planilla Excel), ver y mandar por mail
  *  - Limpieza
  */
 class MainActivity : ComponentActivity() {
@@ -649,7 +649,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Lee el texto del PDF, guarda sus resultados en el CSV y borra el PDF. */
+    /** Lee el texto del PDF, guarda sus resultados en la planilla y borra el PDF. */
     private fun leerInforme(id: Long) {
         val uri = gestorDescargas().getUriForDownloadedFile(id) ?: return
         val dniDelInforme = datos.getString("dni_$id", "").orEmpty()
@@ -683,10 +683,10 @@ class MainActivity : ComponentActivity() {
     }
 
     // =====================================================================
-    //  RESULTADOS (CSV), VER Y MANDAR POR MAIL
+    //  RESULTADOS (PLANILLA EXCEL), VER Y MANDAR POR MAIL
     // =====================================================================
 
-    /** Suma las determinaciones de un informe y vuelve a escribir el CSV. */
+    /** Suma las determinaciones de un informe y vuelve a escribir la planilla. */
     private fun agregarResultados(dni: String, nuevas: List<LectorInforme.Determinacion>) {
         val guardadas = JSONArray(datos.getString("resultados", "[]"))
         for (d in nuevas) {
@@ -706,7 +706,7 @@ class MainActivity : ComponentActivity() {
         guardarCsv()
     }
 
-    /** Escribe Descargas/resultados_higa.csv con todo lo leído hasta ahora. */
+    /** Escribe Descargas/resultados_higa.xlsx con todo lo leído hasta ahora. */
     private fun guardarCsv(): Uri? {
         val guardadas = JSONArray(datos.getString("resultados", "[]"))
         if (guardadas.length() == 0) return null
@@ -728,11 +728,11 @@ class MainActivity : ComponentActivity() {
         }
 
         ultimoCsv = ArchivoResultados.guardar(this, filas)
-        if (ultimoCsv == null) aviso("No se pudo guardar el CSV.")
+        if (ultimoCsv == null) aviso("No se pudo guardar la planilla.")
         return ultimoCsv
     }
 
-    /** Abre el CSV en una app de planillas del celular. */
+    /** Abre la planilla en una app de planillas del celular. */
     private fun verResultados() {
         val uri = ultimoCsv ?: guardarCsv()
         if (uri == null) {
@@ -740,7 +740,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         val abrir = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "text/csv")
+            setDataAndType(uri, ArchivoResultados.TIPO)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         try {
@@ -750,7 +750,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Abre el correo con el CSV adjunto, listo para tocar Enviar. */
+    /** Abre el correo con la planilla adjunta, listo para tocar Enviar. */
     private fun enviarPorMail() {
         val uri = ultimoCsv ?: guardarCsv()
         if (uri == null) {
@@ -766,7 +766,7 @@ class MainActivity : ComponentActivity() {
 
         val fecha = SimpleDateFormat("dd/MM/yyyy", Locale.US).format(Date())
         val mensaje = Intent(Intent.ACTION_SEND).apply {
-            type = "text/csv"
+            type = ArchivoResultados.TIPO
             putExtra(Intent.EXTRA_EMAIL, arrayOf(mail))
             putExtra(Intent.EXTRA_SUBJECT, "Resultados HIGA $fecha")
             putExtra(Intent.EXTRA_TEXT, "Resultados de laboratorio del HIGA ($fecha): ${listaDni.size} DNI consultados.")
@@ -838,7 +838,7 @@ class MainActivity : ComponentActivity() {
     //  LIMPIEZA Y DIAGNÓSTICO
     // =====================================================================
 
-    /** Borra todo lo que creó la app: PDF, CSV, diagnósticos y datos de la sesión. */
+    /** Borra todo lo que creó la app: PDF, planilla, diagnósticos y datos de la sesión. */
     private fun limpiarTodo() {
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return
         // PDF descargados por la app.
