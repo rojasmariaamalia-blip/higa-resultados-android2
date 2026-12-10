@@ -1,8 +1,21 @@
 package com.higa.resultados
 
 /**
- * Lee el texto de un informe de laboratorio del HIGA (ya extraído del PDF)
- * y devuelve cada determinación como una fila para el CSV.
+ * Lee el texto de un informe de laboratorio del HIGA (ya extraído del PDF,
+ * ordenado por posición: cada renglón del PDF es una línea) y devuelve cada
+ * determinación como una fila para el CSV.
+ *
+ * Los informes del HIGA tienen siempre la misma forma, para cualquier análisis:
+ *
+ *     NOMBRE DEL ANÁLISIS
+ *     Método: ... / Muestra: ...                 (opcional)
+ *     Resultado   Unidad   Intervalo de Referencia
+ *     DETERMINACIÓN   RESULTADO   UNIDAD   REFERENCIA      (una o varias)
+ *     Negativo: < 20 U/ml                        (notas de referencia, opcional)
+ *     Validado por: ...
+ *
+ * Si el análisis tiene una sola determinación, el renglón viene sin nombre
+ * ("2.57 ng/ml Hasta 7.00 ng/ml") y se usa el nombre del análisis.
  *
  * No depende de Android: recibe texto y devuelve datos.
  */
@@ -18,34 +31,52 @@ object LectorInforme {
         val interpretacion: String = ""
     )
 
-    fun leer(texto: String): List<Determinacion> {
-        val lineas = texto.lines().map { it.trim() }
-        val normalizado = texto.replace('\r', '\n')
-        val fechaIngreso = leerFechaIngreso(texto)
-        val filas = mutableListOf<Determinacion>()
+    /** Se usa cuando no se pudo leer un análisis: así queda a la vista que hay que mirar el PDF. */
+    const val VER_PDF = "VER PDF"
 
-        fun agregar(
-            analisis: String,
-            determinacion: String,
-            resultado: String,
-            unidad: String,
-            referencia: String,
-            interpretacion: String = ""
-        ) {
-            filas.add(
-                Determinacion(
-                    fechaIngreso, analisis, determinacion,
-                    resultado, unidad, referencia, interpretacion
-                )
-            )
+    fun leer(texto: String): List<Determinacion> {
+        val fechaIngreso = leerFechaIngreso(texto)
+        val lineas = texto.lines()
+            .map { it.replace(' ', ' ').replace(Regex("""\s+"""), " ").trim() }
+            .filter { it.isNotEmpty() }
+
+        val filas = mutableListOf<Determinacion>()
+        var i = 0
+
+        while (i < lineas.size) {
+            val encabezado = encabezadoDeColumnas(lineas[i])
+            if (encabezado == null) {
+                i++
+                continue
+            }
+
+            val analisis = encabezado.ifEmpty { nombreDelAnalisis(lineas, i) }
+
+            // El análisis sigue hasta "Validado por", el pie de página o el próximo encabezado.
+            val cuerpo = mutableListOf<String>()
+            var j = i + 1
+            while (j < lineas.size && !esFinDeAnalisis(lineas[j]) && encabezadoDeColumnas(lineas[j]) == null) {
+                cuerpo.add(lineas[j])
+                j++
+            }
+            // Si terminó porque empieza otro análisis, el nombre de ese análisis no es parte de este.
+            if (j < lineas.size && encabezadoDeColumnas(lineas[j]) != null) {
+                while (cuerpo.isNotEmpty() && (esMetodoOMuestra(cuerpo.last()) || cuerpo.last() == nombreDelAnalisis(lineas, j))) {
+                    cuerpo.removeAt(cuerpo.size - 1)
+                }
+            }
+
+            val leidas = leerAnalisis(analisis, cuerpo)
+            if (leidas.isEmpty()) {
+                filas.add(Determinacion(fechaIngreso, analisis, analisis, VER_PDF, "", ""))
+            } else {
+                leidas.forEach { filas.add(it.copy(fechaIngreso = fechaIngreso)) }
+            }
+            i = j
         }
 
-        leerHivCuartaGeneracion(lineas, ::agregar)
-        leerCargaViral(texto, normalizado, lineas, ::agregar)
-        leerPerfilLinfocitario(texto, normalizado, ::agregar)
-        leerDeterminacionesEspecificas(lineas, filas, ::agregar)
-        leerFormatoGenerico(lineas, ::agregar)
-
+        // Si no se reconoció nada, igual queda una fila para revisar el PDF.
+        if (filas.isEmpty()) filas.add(Determinacion(fechaIngreso, "Informe", "Informe", VER_PDF, "", ""))
         return filas
     }
 
@@ -73,304 +104,200 @@ object LectorInforme {
     }
 
     // ---------------------------------------------------------------------
-    //  HIV
+    //  Estructura del informe
     // ---------------------------------------------------------------------
 
-    private fun leerHivCuartaGeneracion(
-        lineas: List<String>,
-        agregar: (String, String, String, String, String, String) -> Unit
-    ) {
-        val indice = lineas.indexOfFirst {
-            it.contains("HIV - Quimioluminiscencia", ignoreCase = true)
-        }
-        if (indice < 0) return
-
-        val resultado = lineas
-            .drop(indice + 1)
-            .firstOrNull {
-                it.isNotBlank() &&
-                    !it.startsWith("Validado", ignoreCase = true) &&
-                    !it.startsWith("Método", ignoreCase = true)
-            }.orEmpty()
-
-        agregar("HIV", "HIV - Quimioluminiscencia 4ta generación", resultado, "", "", "")
-    }
-
-    private fun leerCargaViral(
-        texto: String,
-        normalizado: String,
-        lineas: List<String>,
-        agregar: (String, String, String, String, String, String) -> Unit
-    ) {
-        if (!texto.contains("HIV CARGA VIRAL", ignoreCase = true)) return
-
-        // Resultado numérico pegado a la unidad: "COPIAS / ml <20".
-        var resultado = Regex(
-            """COPIAS\s*/\s*ml\s*((?:<\s*)?[0-9][0-9.,]*)""",
-            RegexOption.IGNORE_CASE
-        ).find(normalizado)?.groupValues?.get(1)?.trim().orEmpty()
-
-        // Si no, un resultado con palabras o con < / > cerca de "HIV CARGA VIRAL".
-        if (resultado.isEmpty()) {
-            val inicio = lineas.indexOfFirst { it.contains("HIV CARGA VIRAL", ignoreCase = true) }
-            val ventana = lineas
-                .drop(maxOf(inicio, 0))
-                .takeWhile { !it.contains("Interpretación", ignoreCase = true) }
-                .take(10)
-                .filterNot { it.contains("Rango", ignoreCase = true) }
-                .joinToString(" ")
-
-            resultado = Regex(
-                """(no\s+detectable|indetectable|detectable|[<>]\s*[0-9][0-9.,]*)""",
-                RegexOption.IGNORE_CASE
-            ).find(ventana)?.groupValues?.get(1)?.trim().orEmpty()
-        }
-
-        // Nunca dejar la celda vacía: así se nota que hay que mirar el informe.
-        if (resultado.isEmpty()) resultado = "VER PDF"
-
-        val rango = Regex(
-            """Rango de Cuantificación\s*([0-9][0-9.]*\s*[-–]\s*[0-9][0-9.]*\s*copias\s*/\s*ml)""",
-            RegexOption.IGNORE_CASE
-        ).find(normalizado)?.groupValues?.get(1)?.trim().orEmpty()
-
-        val interpretacion = lineas
-            .dropWhile { !it.contains("Interpretación", ignoreCase = true) }
-            .drop(1)
-            .takeWhile { !it.contains("cd4", ignoreCase = true) }
-            .filter { it.isNotBlank() }
-            .joinToString(" | ")
-
-        agregar("HIV", "HIV CARGA VIRAL", resultado, "COPIAS / ml", rango, interpretacion)
-    }
-
-    // ---------------------------------------------------------------------
-    //  Perfil linfocitario CD3/CD4/CD8
-    // ---------------------------------------------------------------------
-
-    private fun leerPerfilLinfocitario(
-        texto: String,
-        normalizado: String,
-        agregar: (String, String, String, String, String, String) -> Unit
-    ) {
-        val tienePerfil = texto.contains("CD3/CD4/CD8", ignoreCase = true) ||
-            Regex("""cd4\s+Resultado\s+Unidad""", RegexOption.IGNORE_CASE).containsMatchIn(texto)
-        if (!tienePerfil) return
-
-        fun porcentaje(nombre: String) = Regex(
-            """(?m)^$nombre\s+([0-9.,]+)\s*%\s*([0-9.,]+\s*[-–]\s*[0-9.,]+\s*%)?\s*$""",
-            RegexOption.IGNORE_CASE
-        )
-
-        fun recuento(nombre: String) = Regex(
-            """$nombre\s+([0-9.,]+)\s+cel/ul""",
-            RegexOption.IGNORE_CASE
-        )
-
-        val patrones = listOf(
-            Triple("LINFOCITOS TOTALES", recuento("""LINFOCITOS\s+TOTALES"""), "cel/ul"),
-            Triple("CD3", porcentaje("CD3"), "%"),
-            Triple("RECUENTO CD3", recuento("""RECUENTO\s+CD3"""), "cel/ul"),
-            Triple("CD4", porcentaje("CD4"), "%"),
-            Triple("RECUENTO CD4", recuento("""RECUENTO\s+CD4"""), "cel/ul"),
-            Triple("CD8", porcentaje("CD8"), "%"),
-            Triple("RECUENTO CD8", recuento("""RECUENTO\s+CD8"""), "cel/ul"),
-            Triple(
-                "RELACION CD4/CD8",
-                Regex("""RELACION\s+CD4/CD8\s+([0-9.,]+)""", RegexOption.IGNORE_CASE),
-                ""
-            )
-        )
-
-        for ((nombre, patron, unidad) in patrones) {
-            val coincidencia = patron.find(normalizado) ?: continue
-            val resultado = coincidencia.groupValues[1].trim()
-            val referencia = coincidencia.groupValues.getOrNull(2)?.trim().orEmpty()
-            agregar("CD3/CD4/CD8", nombre, resultado, unidad, referencia, "")
-        }
-    }
-
-    // ---------------------------------------------------------------------
-    //  Determinaciones con nombre conocido (ANCA, CA 19-9, CA 125, etc.)
-    // ---------------------------------------------------------------------
-
-    private val patronesEspecificos = listOf(
-        "c-ANCA" to Regex("""(?<![A-Z0-9])(?:C\s*[- ]?\s*ANCA|ANCA\s*[- ]?\s*C)(?![A-Z0-9])""", RegexOption.IGNORE_CASE),
-        "p-ANCA" to Regex("""(?<![A-Z0-9])(?:P\s*[- ]?\s*ANCA|ANCA\s*[- ]?\s*P)(?![A-Z0-9])""", RegexOption.IGNORE_CASE),
-        "ANCA X" to Regex("""(?<![A-Z0-9])ANCA\s*[- ]?\s*X(?![A-Z0-9])""", RegexOption.IGNORE_CASE),
-        "CA 19-9" to Regex("""(?<![A-Z0-9])CA\s*[- ]?\s*19\s*[.\- ]\s*9(?![A-Z0-9])""", RegexOption.IGNORE_CASE),
-        "CA 125" to Regex("""(?<![A-Z0-9])CA\s*[- ]?\s*125(?![A-Z0-9])""", RegexOption.IGNORE_CASE),
-        "Tiroglobulina" to Regex("""(?<![A-Z0-9])TIRO\s*GLOBULINA(?![A-Z0-9])""", RegexOption.IGNORE_CASE),
-        "MPO" to Regex("""(?<![A-Z0-9])(?:ANTI\s*[- ]?\s*)?MPO(?![A-Z0-9])""", RegexOption.IGNORE_CASE),
-        "PR3" to Regex("""(?<![A-Z0-9])(?:ANTI\s*[- ]?\s*)?PR3(?![A-Z0-9])""", RegexOption.IGNORE_CASE)
+    private val patronEncabezado = Regex(
+        """^(.*?)\s*\bResultado(?:\s+Unidad)?(?:\s+Intervalo\s+de\s+Referencia)?$""",
+        RegexOption.IGNORE_CASE
     )
 
-    private fun determinacionEspecifica(nombre: String): String? =
-        patronesEspecificos.firstOrNull { (_, patron) -> patron.containsMatchIn(nombre) }?.first
+    /**
+     * Si la línea es el encabezado "Resultado  Unidad  Intervalo de Referencia",
+     * devuelve el nombre del análisis que venga en la misma línea ("" si no viene).
+     * Si no es un encabezado, devuelve null.
+     */
+    private fun encabezadoDeColumnas(linea: String): String? {
+        val m = patronEncabezado.find(linea) ?: return null
+        val antes = m.groupValues[1].trim()
+        return when {
+            // Vacío, "Método/Muestra" o algo muy corto (como "cd4"): el nombre está en la línea de arriba.
+            antes.length < 5 || esMetodoOMuestra(antes) -> ""
+            // "Ver resultado del 26/05/2026" u otras frases no son encabezados.
+            antes.endsWith("Ver", ignoreCase = true) || antes.length > 80 -> null
+            else -> quitarMetodo(antes)
+        }
+    }
 
-    /** Primera línea que parece el nombre del análisis (para el formato genérico). */
-    private fun nombreDelAnalisis(lineas: List<String>): String =
-        lineas.firstOrNull {
-            it.isNotBlank() &&
-                !it.contains("Método:", ignoreCase = true) &&
-                !it.contains("Muestra:", ignoreCase = true) &&
-                !it.contains("Resultado", ignoreCase = true) &&
-                !it.contains("Unidad", ignoreCase = true) &&
-                !it.contains("Intervalo de Referencia", ignoreCase = true) &&
-                !it.contains("Validado", ignoreCase = true) &&
-                !it.matches(Regex("""\d{2}/\d{2}/\d{2,4}.*"""))
-        }?.trim().orEmpty()
+    /** El nombre del análisis: la línea anterior al encabezado, salteando "Método:" y "Muestra:". */
+    private fun nombreDelAnalisis(lineas: List<String>, indiceEncabezado: Int): String {
+        var k = indiceEncabezado - 1
+        while (k >= 0 && esMetodoOMuestra(lineas[k])) k--
+        return if (k >= 0) quitarMetodo(lineas[k]) else "Análisis"
+    }
 
-    private fun leerDeterminacionesEspecificas(
-        lineas: List<String>,
-        filas: List<Determinacion>,
-        agregar: (String, String, String, String, String, String) -> Unit
-    ) {
-        val analisisGenerico = nombreDelAnalisis(lineas)
+    private fun esMetodoOMuestra(linea: String) =
+        Regex("""^(M[ée]todo|Muestra)\s*:""", RegexOption.IGNORE_CASE).containsMatchIn(linea)
 
-        fun valorComparable(valor: String) =
-            valor.trim().lowercase().replace(',', '.').replace(Regex("""\s+"""), "")
+    private fun quitarMetodo(texto: String) =
+        texto.replace(Regex("""\s*(M[ée]todo|Muestra)\s*:.*$""", RegexOption.IGNORE_CASE), "").trim()
 
-        val patronResultado = Regex(
-            """(?:[<>≤≥]\s*)?(?:[-+]?\d+(?:[.,]\d+)?(?::\d+)?|no\s+(?:reactiv[oa]|detectable)|reactiv[oa]|no\s+reactiv[oa]|positiv[oa]|negativ[oa]|indeterminad[oa]|borderline|detectable|[+-]{1,3})""",
-            RegexOption.IGNORE_CASE
-        )
-        val patronResultadoExplicito = Regex(
-            """\bresultado\b\s*[:=]?\s*(${patronResultado.pattern})""",
-            RegexOption.IGNORE_CASE
-        )
-        val patronReferenciaExplicita = Regex(
-            """(?:intervalo|valor(?:es)?|rango)\s+de\s+referencia\s*[:=]?\s*([^\n;]+)""",
-            RegexOption.IGNORE_CASE
-        )
-        val patronReferenciaNumerica = Regex(
-            """(?<![\w/])(?:[<>≤≥]\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*(?:-|–|—|a)\s*\d+(?:[.,]\d+)?)(?![\w/])""",
-            RegexOption.IGNORE_CASE
-        )
+    private fun esFinDeAnalisis(linea: String) = Regex(
+        """^(Validado por|Liberado por|Es copia fiel|El resultado de las pruebas|P[áa]gina\s+\d|Hospital Interzonal)""",
+        RegexOption.IGNORE_CASE
+    ).containsMatchIn(linea)
 
-        for (indice in lineas.indices) {
-            val linea = lineas[indice]
-            val coincidencias = patronesEspecificos.flatMap { (nombre, patron) ->
-                patron.findAll(linea).map { nombre to it }.toList()
-            }.sortedBy { it.second.range.first }
+    // ---------------------------------------------------------------------
+    //  Renglones de un análisis
+    // ---------------------------------------------------------------------
 
-            for ((posicion, coincidencia) in coincidencias.withIndex()) {
-                val (nombre, match) = coincidencia
-                val fin = coincidencias.getOrNull(posicion + 1)?.second?.range?.first ?: linea.length
+    private class Fila(
+        var determinacion: String,
+        var resultado: String,
+        val unidad: String,
+        var referencia: String,
+        var interpretacion: String = ""
+    )
 
-                // El resto de la línea y hasta 3 líneas siguientes (si no empieza otra determinación).
-                val bloque = mutableListOf(linea.substring(match.range.last + 1, fin))
-                for (siguiente in indice + 1 until minOf(indice + 4, lineas.size)) {
-                    if (patronesEspecificos.any { (_, p) -> p.containsMatchIn(lineas[siguiente]) }) break
-                    bloque.add(lineas[siguiente])
+    private fun leerAnalisis(analisis: String, cuerpo: List<String>): List<Determinacion> {
+        val filas = mutableListOf<Fila>()
+        var nombrePendiente = ""
+        var enInterpretacion = false
+
+        for (linea in cuerpo) {
+            val ultima = filas.lastOrNull()
+
+            when {
+                esMetodoOMuestra(linea) -> Unit
+
+                // "Interpretación" sola: lo que sigue son notas del resultado anterior.
+                Regex("""^Interpretaci[oó]n\s*:?$""", RegexOption.IGNORE_CASE).matches(linea) ->
+                    enInterpretacion = true
+
+                // "Rango de Cuantificación 20 - 10000000 copias/ml"
+                linea.startsWith("Rango de", ignoreCase = true) -> ultima?.let {
+                    val desdeNumero = linea.indexOfFirst { c -> c.isDigit() }
+                    val rango = if (desdeNumero >= 0) linea.substring(desdeNumero).trim() else linea
+                    if (it.referencia.isEmpty()) it.referencia = rango
+                    else it.interpretacion = unir(it.interpretacion, linea, " | ")
                 }
-                val textoBloque = bloque.joinToString("\n")
 
-                val resultadoExplicito = patronResultadoExplicito.find(textoBloque)
-                val resultadoEncontrado = resultadoExplicito?.let { it to 0 }
-                    ?: bloque.withIndex()
-                        .asSequence()
-                        .filterNot {
-                            it.value.contains("referencia", ignoreCase = true) ||
-                                it.value.contains("interpretación", ignoreCase = true) ||
-                                it.value.contains("metodo", ignoreCase = true) ||
-                                it.value.contains("método", ignoreCase = true)
-                        }
-                        .mapNotNull { (indiceLinea, contenido) ->
-                            patronResultado.find(contenido)?.let { m ->
-                                m to bloque.take(indiceLinea).sumOf { it.length + 1 }
-                            }
-                        }
-                        .firstOrNull()
+                // "Negativo: < 20 U/ml", "No reactivo: < 1.00", "<14: No detectable"
+                esNota(linea) -> ultima?.let {
+                    if (enInterpretacion || it.referencia.isNotEmpty()) it.interpretacion = unir(it.interpretacion, linea, " | ")
+                    else it.referencia = linea
+                }
 
-                val resultadoMatch = resultadoEncontrado?.first
-                val resultado = resultadoExplicito?.groupValues?.get(1)?.trim()
-                    ?: resultadoMatch?.value?.trim().orEmpty()
-                if (resultado.isBlank()) continue
+                // Resultado que sigue en el renglón de abajo: "No realizado. Ver / resultado del / 26/05/2026."
+                ultima != null && resultadoIncompleto(ultima.resultado) && partirRenglon(linea) == null ->
+                    ultima.resultado = unir(ultima.resultado, linea)
 
-                val posicionResultado =
-                    (resultadoEncontrado?.second ?: 0) + (resultadoMatch?.range?.last?.plus(1) ?: 0)
-                val restoResultado = textoBloque.substring(minOf(posicionResultado, textoBloque.length))
-
-                val unidad = Regex("""^\s*([A-Za-zµμ%]+(?:\s*/\s*[A-Za-zµμ]+)?)""")
-                    .find(restoResultado)?.groupValues?.get(1)?.trim().orEmpty()
-                val referencia = patronReferenciaExplicita.find(textoBloque)?.groupValues?.get(1)?.trim()
-                    ?: patronReferenciaNumerica.find(restoResultado)?.value?.trim().orEmpty()
-                val interpretacion = textoBloque.lines()
-                    .firstOrNull {
-                        it.contains("interpretación", ignoreCase = true) ||
-                            it.contains("interpretacion", ignoreCase = true)
+                else -> {
+                    val partes = partirRenglon(linea)
+                    if (partes == null) {
+                        // Sin resultado: es la continuación del nombre ("PARCIAL", "TÍTULO"...).
+                        if (ultima != null) ultima.determinacion = unir(ultima.determinacion, linea)
+                        else nombrePendiente = unir(nombrePendiente, linea)
+                    } else {
+                        val nombre = unir(nombrePendiente, partes.nombre).ifEmpty { analisis }
+                        nombrePendiente = ""
+                        enInterpretacion = false
+                        filas.add(Fila(nombre, partes.resultado, partes.unidad, partes.referencia))
                     }
-                    ?.substringAfter(':')?.trim().orEmpty()
-
-                val yaRegistrada = filas.any {
-                    determinacionEspecifica(it.determinacion) == nombre &&
-                        valorComparable(it.resultado) == valorComparable(resultado)
-                }
-
-                if (!yaRegistrada) {
-                    agregar(analisisGenerico.ifBlank { nombre }, nombre, resultado, unidad, referencia, interpretacion)
                 }
             }
+        }
+
+        return filas.map {
+            Determinacion("", analisis, it.determinacion, it.resultado, it.unidad, it.referencia, it.interpretacion)
         }
     }
 
-    // ---------------------------------------------------------------------
-    //  Formato genérico: DETERMINACIÓN  RESULTADO  UNIDAD  REFERENCIA
-    //  y formato de FAN (FLUORESCENCIA NUCLEAR - TÍTULO / PATRÓN)
-    // ---------------------------------------------------------------------
+    private fun unir(a: String, b: String, separador: String = " ") =
+        listOf(a, b).filter { it.isNotBlank() }.joinToString(separador).trim()
 
-    private val nombresYaLeidos = setOf(
-        "MÉTODO:", "MUESTRA:", "CD3", "CD4", "CD8",
-        "RECUENTO CD3", "RECUENTO CD4", "RECUENTO CD8", "RELACION CD4/CD8"
+    private fun resultadoIncompleto(resultado: String) =
+        resultado.startsWith("No realizado", ignoreCase = true) && !resultado.endsWith(".") ||
+            resultado.endsWith("Ver", ignoreCase = true) ||
+            resultado.endsWith("del", ignoreCase = true)
+
+    /** Notas de referencia que van debajo del resultado. */
+    private fun esNota(linea: String): Boolean =
+        Regex(
+            """^(Negativ[oa]|Positiv[oa]|No\s+reactiv[oa]|Reactiv[oa]|Indeterminad[oa]|Borderline|Dudoso)\s*[:;]?\s*([<>≤≥=]|Menor|Mayor|Hasta|Inferior|Superior)""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(linea) ||
+            Regex("""^[<>≤≥]=?\s*\d+(?:[.,]\d+)?\s*:""").containsMatchIn(linea)
+
+    private class Partes(val nombre: String, val resultado: String, val unidad: String, val referencia: String)
+
+    // Resultados escritos con palabras.
+    private val patronResultadoPalabra = Regex(
+        """(?<![\p{L}])(No\s+realizado.*|No\s+reactiv[oa]|No\s+detectable|Indetectable|Detectable|Reactiv[oa]|Negativ[oa]|Positiv[oa]|Indeterminad[oa]|Ausencia|Presencia)(?![\p{L}])""",
+        RegexOption.IGNORE_CASE
     )
 
-    private fun leerFormatoGenerico(
-        lineas: List<String>,
-        agregar: (String, String, String, String, String, String) -> Unit
-    ) {
-        val analisisGenerico = nombreDelAnalisis(lineas)
-        if (analisisGenerico.isBlank()) return
+    // Título de dilución: 1:80, 1:160...
+    private val patronTitulo = Regex("""(?<![\d:])1\s*:\s*\d+(?![\d:])""")
 
-        val patronLinea = Regex(
-            """^(.+?)\s+([<>]?\s*[0-9][0-9.,]*(?::[0-9]+)?|Negativo|Positivo)\s+([A-Za-zµμ/%]+(?:\s*/\s*[A-Za-z]+)?)\s+(.+)$""",
+    // Números, con < o > adelante si los hay. No toma números pegados a letras (JO1) ni fechas.
+    private val patronNumero = Regex("""(?<![\p{L}\d.,/:\-])(?:[<>≤≥]=?\s*)?\d+(?:[.,]\d+)?(?![\p{L}\d/:])""")
+
+    // Unidades: %, seg., o cualquier cosa con "/" (U/ml, ng/ml, GPL-U/ml, S/CO, COPIAS / ml).
+    private val patronUnidad = Regex(
+        """^\s*(%|seg\.?|segundos|[\p{L}µμ][\p{L}µμ0-9\-.]*\s*/\s*[\p{L}µμ0-9]+)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    // Lo que puede venir después de un número cuando no hay unidad: el intervalo de referencia.
+    private val patronInicioReferencia = Regex(
+        """^\s*($|[-–]?\s*\d|Hasta|Menor|Mayor|Inferior|Superior|Negativ|Positiv|<|>)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Separa un renglón en nombre / resultado / unidad / referencia. Null si no tiene resultado. */
+    private fun partirRenglon(linea: String): Partes? {
+        // "INTERPRETACION FINAL Se observa débil presencia de anticoagulante lúpico."
+        Regex("""^(INTERPRETACI[OÓ]N(?:\s+FINAL)?)\s*:?\s+(.+)$""", RegexOption.IGNORE_CASE).find(linea)?.let {
+            return Partes(it.groupValues[1].trim(), it.groupValues[2].trim(), "", "")
+        }
+
+        // FAN: "FLUORESCENCIA NUCLEAR - PATRÓN Granular fino (AC-4)"
+        Regex(
+            """^(FLUORESCENCIA\s+\S+\s*-\s*(?:T[IÍ]TULO|PATR[OÓ]N))\s+(.+)$""",
             RegexOption.IGNORE_CASE
-        )
-        val yaAgregado = mutableSetOf<String>()
+        ).find(linea)?.let {
+            return Partes(it.groupValues[1].trim(), it.groupValues[2].trim(), "", "")
+        }
 
-        for (linea in lineas) {
-            if (linea.isBlank()) continue
-            val c = patronLinea.find(linea) ?: continue
+        // 1º resultados con palabras, 2º títulos (1:160), 3º números.
+        val encontrado = patronResultadoPalabra.find(linea)
+            ?: patronTitulo.find(linea)
+            ?: patronNumero.findAll(linea).firstOrNull { candidato ->
+                val despues = linea.substring(candidato.range.last + 1)
+                patronUnidad.containsMatchIn(despues) || patronInicioReferencia.containsMatchIn(despues)
+            }
+            ?: return null
 
-            val nombre = c.groupValues[1].trim()
-            val resultado = c.groupValues[2].trim()
-            val unidad = c.groupValues[3].trim()
-            val referencia = c.groupValues[4].trim()
+        val nombre = linea.substring(0, encontrado.range.first).trim().trimEnd(':').trim()
+        var resultado = encontrado.value.trim()
+        var resto = linea.substring(encontrado.range.last + 1)
 
-            val valido = nombre.length >= 3 &&
-                nombre.uppercase() !in nombresYaLeidos &&
-                !nombre.contains("Intervalo de Referencia", ignoreCase = true) &&
-                determinacionEspecifica(nombre) == null
-
-            if (valido && yaAgregado.add("$nombre|$resultado|$unidad|$referencia")) {
-                agregar(analisisGenerico, nombre, resultado, unidad, referencia, "")
+        // "No realizado. Ver S/CO": la unidad quedó pegada al final del texto.
+        if (resultado.startsWith("No realizado", ignoreCase = true)) {
+            val unidadAlFinal = Regex("""\s+(\S+/\S+)$""").find(resultado)
+            if (unidadAlFinal != null) {
+                resto = unidadAlFinal.groupValues[1]
+                resultado = resultado.substring(0, unidadAlFinal.range.first).trim()
+            } else {
+                resto = ""
             }
         }
 
-        val patronFan = Regex(
-            """^(FLUORESCENCIA\s+(?:NUCLEAR|CITOPLASMÁTICA)\s*-\s*)(TÍTULO|PATRÓN)(?:\s+(.+))?$""",
-            RegexOption.IGNORE_CASE
-        )
+        val unidad = patronUnidad.find(resto)?.groupValues?.get(1)?.trim().orEmpty()
+        val referencia = (if (unidad.isNotEmpty()) resto.substring(patronUnidad.find(resto)!!.range.last + 1) else resto)
+            .trim()
 
-        for (i in lineas.indices) {
-            val fan = patronFan.find(lineas[i]) ?: continue
-            val tipo = fan.groupValues[2].trim()
-            val resultado = fan.groupValues.getOrNull(3)?.trim().orEmpty()
-                .ifBlank { lineas.getOrNull(i + 1)?.trim().orEmpty() }
-
-            if (resultado.isNotBlank()) {
-                agregar(analisisGenerico, "${fan.groupValues[1].trim()}$tipo", resultado, "", "", "")
-            }
-        }
+        return Partes(nombre, resultado, unidad, referencia)
     }
 }

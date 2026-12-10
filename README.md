@@ -8,6 +8,7 @@ App para consultar resultados de laboratorio en la intranet del HIGA a partir de
 3. **Iniciar consultas**: la app busca cada DNI, abre cada orden, toca PDF y lee el informe.
 4. Al terminar se abre el correo con `resultados_higa.csv` adjunto.
 5. **Ver resultados descargados** abre el CSV en una app de planillas.
+   Mantenerlo apretado guarda `textos_informes_higa.txt` con el texto leído de cada informe (sirve para revisar la lectura; se borra al cerrar la app).
 
 Al abrir y al cerrar la app se borra todo lo descargado (PDF, CSV, diagnósticos).
 
@@ -15,7 +16,7 @@ Al abrir y al cerrar la app se borra todo lo descargado (PDF, CSV, diagnósticos
 | Archivo | Qué hace |
 |---|---|
 | `MainActivity.kt` | Pantalla, botones, consulta automática, descargas, mail y limpieza |
-| `LectorInforme.kt` | Lee el texto de un informe y saca cada determinación (CD4, carga viral, etc.) |
+| `LectorInforme.kt` | Lee el texto de cualquier informe del HIGA y saca cada determinación (nombre, resultado, unidad, referencia) |
 | `ArchivoResultados.kt` | Arma y guarda `resultados_higa.csv` en Descargas |
 | `ScriptsWeb.kt` | Los pequeños programas que completan formularios y tocan botones en la página del HIGA |
 | `CredentialVault.kt` | Guarda usuario y contraseña cifrados |

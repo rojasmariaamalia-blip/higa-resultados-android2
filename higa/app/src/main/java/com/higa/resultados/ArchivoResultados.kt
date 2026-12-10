@@ -30,6 +30,15 @@ object ArchivoResultados {
             compareBy({ it.dni }, { it.determinacion.fechaIngreso }, { it.determinacion.analisis })
         )
 
+        // Valores que las planillas cambian solas: "1:160" lo toman como hora (3:40)
+        // y "11.0" lo muestran como 11. Se escriben como fórmula de texto para que queden igual.
+        fun protegido(valor: String): String {
+            val v = valor.trim()
+            val pareceHoraOFecha = Regex("""^\d+\s*[:/]\s*\d+""").containsMatchIn(v)
+            val ceroFinal = Regex("""^\d+[.,]\d*0$""").matches(v)
+            return if (pareceHoraOFecha || ceroFinal) "=\"" + v + "\"" else celda(v)
+        }
+
         return buildString {
             append(encabezados.joinToString(",") { celda(it) }).append("\r\n")
             for ((dni, d) in ordenadas) {
@@ -43,7 +52,12 @@ object ArchivoResultados {
                     d.referencia,
                     d.interpretacion
                 )
-                append(columnas.joinToString(",") { celda(it) }).append("\r\n")
+                append(
+                    columnas.mapIndexed { i, valor ->
+                        // Columnas 1 (fecha de ingreso) y 4 (resultado): proteger formato.
+                        if (i == 4 || i == 1) protegido(valor) else celda(valor)
+                    }.joinToString(",")
+                ).append("\r\n")
             }
         }
     }

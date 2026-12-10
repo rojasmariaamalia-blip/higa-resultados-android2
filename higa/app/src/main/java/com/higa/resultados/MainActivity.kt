@@ -130,7 +130,11 @@ class MainActivity : ComponentActivity() {
             setOnClickListener { enviarPorMail() }
             setOnLongClickListener { pedirMailDestino { }; true }
         }
-        findViewById<Button>(R.id.viewResultsButton).setOnClickListener { verResultados() }
+        findViewById<Button>(R.id.viewResultsButton).apply {
+            setOnClickListener { verResultados() }
+            // Mantener apretado: guarda el texto de los informes leídos (para revisar la lectura).
+            setOnLongClickListener { guardarTextosDeInformes(); true }
+        }
 
         configurarWeb()
         web.loadUrl(URL_BUSQUEDA)
@@ -653,7 +657,11 @@ class MainActivity : ComponentActivity() {
         Thread {
             val texto = try {
                 contentResolver.openInputStream(uri)?.use { entrada ->
-                    PDDocument.load(entrada).use { PDFTextStripper().getText(it) }
+                    PDDocument.load(entrada).use { documento ->
+                        // Ordenado por posición: cada renglón del informe queda en una línea,
+                        // con sus columnas de izquierda a derecha.
+                        PDFTextStripper().apply { setSortByPosition(true) }.getText(documento)
+                    }
                 }.orEmpty()
             } catch (e: Exception) {
                 ""
@@ -663,6 +671,7 @@ class MainActivity : ComponentActivity() {
                 if (texto.isBlank()) {
                     aviso("No se pudo leer el informe del DNI $dniDelInforme.")
                 } else {
+                    guardarTextoDelInforme(dniDelInforme, texto)
                     agregarResultados(dniDelInforme, LectorInforme.leer(texto))
                     estado.text = "Informe del DNI $dniDelInforme leído."
                 }
@@ -799,6 +808,32 @@ class MainActivity : ComponentActivity() {
             .show()
     }
 
+    // ---------- Texto de los informes (para revisar cómo se leyeron) ----------
+
+    private fun guardarTextoDelInforme(dni: String, texto: String) {
+        val textos = JSONArray(datos.getString("textos", "[]"))
+        textos.put(JSONObject().put("dni", dni).put("texto", texto))
+        datos.edit().putString("textos", textos.toString()).apply()
+    }
+
+    /** Guarda en Descargas el texto tal como se leyó de cada informe. Se borra al cerrar la app. */
+    private fun guardarTextosDeInformes() {
+        val textos = JSONArray(datos.getString("textos", "[]"))
+        if (textos.length() == 0) {
+            aviso("Todavía no se leyó ningún informe")
+            return
+        }
+        val contenido = buildString {
+            for (i in 0 until textos.length()) {
+                val t = textos.getJSONObject(i)
+                append("===== DNI ${t.optString("dni")} =====\n")
+                append(t.optString("texto")).append("\n\n")
+            }
+        }
+        guardarEnDescargas("textos_informes_higa.txt", contenido)
+        aviso("Guardado en Descargas/textos_informes_higa.txt (se borra al cerrar la app)")
+    }
+
     // =====================================================================
     //  LIMPIEZA Y DIAGNÓSTICO
     // =====================================================================
@@ -818,12 +853,13 @@ class MainActivity : ComponentActivity() {
             e.printStackTrace()
         }
 
-        // Diagnósticos y PDF unidos de versiones anteriores.
+        // Diagnósticos, textos de informes y PDF unidos de versiones anteriores.
         try {
             contentResolver.delete(
                 MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                "${MediaStore.Downloads.DISPLAY_NAME} LIKE ? OR ${MediaStore.Downloads.DISPLAY_NAME} LIKE ?",
-                arrayOf("diagnostico_higa_%", "resultados_higa_%.pdf")
+                "${MediaStore.Downloads.DISPLAY_NAME} LIKE ? OR ${MediaStore.Downloads.DISPLAY_NAME} LIKE ? OR " +
+                    "${MediaStore.Downloads.DISPLAY_NAME} LIKE ?",
+                arrayOf("diagnostico_higa_%", "resultados_higa_%.pdf", "textos_informes_higa%")
             )
         } catch (e: Exception) {
             e.printStackTrace()
@@ -836,11 +872,20 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Guarda un archivo de texto en Descargas para revisar por qué falló la consulta automática. */
-    private fun guardarDiagnostico(contenido: String) {
+    private fun guardarDiagnostico(contenido: String) =
+        guardarEnDescargas("diagnostico_higa_${System.currentTimeMillis()}.txt", contenido)
+
+    /** Guarda (o reemplaza) un archivo de texto en Descargas. */
+    private fun guardarEnDescargas(nombre: String, contenido: String) {
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return
         try {
+            contentResolver.delete(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                "${MediaStore.Downloads.DISPLAY_NAME} = ?",
+                arrayOf(nombre)
+            )
             val valores = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, "diagnostico_higa_${System.currentTimeMillis()}.txt")
+                put(MediaStore.MediaColumns.DISPLAY_NAME, nombre)
                 put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
                 put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
             }
