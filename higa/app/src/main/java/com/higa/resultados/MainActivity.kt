@@ -135,18 +135,26 @@ dni = findViewById(R.id.dniInput)
         findViewById<Button>(R.id.pdfListButton).visibility = android.view.View.GONE
         findViewById<Button>(R.id.mergedPdfButton).visibility = android.view.View.GONE
 
-        // Crea el botón de mail justo debajo de SIGUIENTE DNI.
-        val botonMail = Button(this)
-        (nextButton.parent as? ViewGroup)?.let { contenedor ->
-            contenedor.addView(
-                botonMail,
-                contenedor.indexOfChild(nextButton) + 1,
+        // Botones debajo de SIGUIENTE DNI:
+        //  - "Enviar resultados por mail" (si ya está en el diseño, usa ese; si no, lo crea)
+        //  - "Ver resultados descargados"
+        val contenedor = nextButton.parent as? ViewGroup
+
+        fun agregarDebajoDe(referencia: android.view.View, boton: Button) {
+            contenedor?.addView(
+                boton,
+                contenedor.indexOfChild(referencia) + 1,
                 ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             )
         }
+
+        val idMailDelDiseno = resources.getIdentifier("mailButton", "id", packageName)
+        val botonMail: Button =
+            (if (idMailDelDiseno != 0) findViewById<Button>(idMailDelDiseno) else null)
+                ?: Button(this).also { agregarDebajoDe(nextButton, it) }
 
         // Tocar: enviar el CSV por mail. Mantener apretado: cambiar el mail.
         botonMail.apply {
@@ -160,6 +168,15 @@ dni = findViewById(R.id.dniInput)
                 true
             }
         }
+
+        val botonVer = Button(this).apply {
+            text = "Ver resultados descargados"
+            setOnClickListener {
+                descargarResultadosCsv()
+                verResultadosDescargados()
+            }
+        }
+        agregarDebajoDe(botonMail, botonVer)
 
         findViewById<Button>(R.id.downloadResultsButton).setOnClickListener {
             descargarResultadosCsv()
@@ -2318,6 +2335,30 @@ dni = findViewById(R.id.dniInput)
             }
             .setNegativeButton("Cancelar", null)
             .show()
+    }
+
+    /** Abre el CSV en una app de planillas del celular para verlo. */
+    private fun verResultadosDescargados() {
+        val uri = ultimoCsvUri
+        if (uri == null) {
+            Toast.makeText(this, "Todavía no hay resultados descargados", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        val abrir = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "text/csv")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        try {
+            startActivity(Intent.createChooser(abrir, "Ver resultados con…"))
+        } catch (e: android.content.ActivityNotFoundException) {
+            Toast.makeText(
+                this,
+                "No hay ninguna app para abrir planillas. Instalá Google Sheets o Excel.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     /** Abre la app de correo con el CSV adjunto, listo para tocar Enviar. */
