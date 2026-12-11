@@ -110,7 +110,11 @@ object ScriptsWeb {
     //  Lista de órdenes y botón PDF
     // ---------------------------------------------------------------------
 
-    /** Toca el ícono PDF de la orden número [indice] (0 = la primera) en la lista del paciente. */
+    /**
+     * Toca el ícono PDF de la orden número [indice] (0 = la primera) en la lista del paciente.
+     * Solo cuenta las órdenes que dicen PLANTA · DERIVACION · CEMA GRAL. PUEYRREDON:
+     * las demás (ambulatorio, internación…) se saltean.
+     */
     fun tocarOrden(indice: Int): String = """
         (function(i) {
             try {
@@ -145,6 +149,18 @@ object ScriptsWeb {
                 if (filas.length === 0) {
                     var hayEncabezado = /Orden/i.test(document.body ? document.body.innerText : '');
                     return JSON.stringify({estado: hayEncabezado ? 'SIN_ORDENES' : 'NO_LISTA'});
+                }
+
+                // Solo las órdenes derivadas desde el CEMA (sin importar mayúsculas, tildes ni saltos de línea).
+                var todas = filas.length;
+                filas = filas.filter(function(tr) {
+                    var t = (tr.innerText || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+                        .replace(/\s+/g, ' ').toUpperCase();
+                    return /\bPLANTA\b/.test(t) && /\bDERIVACION\b/.test(t) &&
+                        /\bCEMA\b.*\bGRAL\b\.?\s*PUEYRREDON\b/.test(t);
+                });
+                if (filas.length === 0) {
+                    return JSON.stringify({estado: 'SIN_CEMA', todas: todas});
                 }
                 if (i >= filas.length) {
                     return JSON.stringify({estado: 'FIN', total: filas.length});

@@ -563,13 +563,15 @@ class MainActivity : ComponentActivity() {
             "CLIC" -> {
                 totalOrdenes = respuesta.optInt("total", 1)
                 estado.text = "DNI ${indiceActual + 1} de ${listaDni.size}: " +
-                    "abriendo orden ${ordenActual + 1} de $totalOrdenes"
+                    "abriendo orden ${ordenActual + 1} de $totalOrdenes del CEMA"
                 momentoToque = System.currentTimeMillis()
                 toquesPdf = 0
                 cambiarPaso(Paso.ESPERANDO_INFORME)
                 programarPaso(2500)
             }
             "FIN" -> terminarDni()
+            // Tiene órdenes, pero ninguna derivada desde el CEMA: no se descarga nada.
+            "SIN_CEMA" -> terminarDni("sin órdenes del CEMA")
             "SIN_ORDENES" ->
                 if (intentos >= 4) terminarDni("sin análisis en esas fechas") else programarPaso(1500)
             else ->

@@ -11,8 +11,8 @@ android {
         applicationId = "com.higa.resultados"
         minSdk = 29 // Android 10: hace falta para guardar en Descargas sin permisos extra
         targetSdk = 35
-        versionCode = 3
-        versionName = "2.1"
+        versionCode = 4
+        versionName = "2.2"
     }
 
     compileOptions {
