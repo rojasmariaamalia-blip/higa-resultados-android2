@@ -33,6 +33,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
@@ -94,6 +95,9 @@ class MainActivity : ComponentActivity() {
     private var loginCompletado = false
     private var ultimoCsv: Uri? = null
 
+    // Informes que se están descargando o leyendo. El mail se abre recién cuando queda vacío.
+    private val informesPendientes = mutableSetOf<Long>()
+
     private val principal = Handler(Looper.getMainLooper())
 
     // =====================================================================
@@ -143,6 +147,23 @@ class MainActivity : ComponentActivity() {
 
         configurarWeb()
         web.loadUrl(URL_BUSQUEDA)
+
+        // Botón "atrás": cierra el informe abierto. Para salir pide confirmación,
+        // porque al cerrar la app se borran la planilla y los resultados.
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (ventanaInforme.visibility == View.VISIBLE) cerrarVentanaInforme() else confirmarSalida()
+            }
+        })
+    }
+
+    private fun confirmarSalida() {
+        AlertDialog.Builder(this)
+            .setTitle("¿Salir de HIGA Resultados?")
+            .setMessage("Al salir se borran la planilla y los resultados descargados. Si todavía no los mandaste por mail, tocá Quedarme.")
+            .setPositiveButton("Salir") { _, _ -> finish() }
+            .setNegativeButton("Quedarme", null)
+            .show()
     }
 
     override fun onDestroy() {
@@ -375,6 +396,11 @@ class MainActivity : ComponentActivity() {
             estado.text = "Revisá las fechas: tienen que ser dd/mm/aa o dd/mm/aaaa"
             return
         }
+        val formatoFecha = SimpleDateFormat("dd/MM/yyyy", Locale.US)
+        if (formatoFecha.parse(desde)!!.after(formatoFecha.parse(hasta))) {
+            estado.text = "Revisá las fechas: \"desde\" es posterior a \"hasta\""
+            return
+        }
         campoDesde.setText(desde)
         campoHasta.setText(hasta)
 
@@ -407,8 +433,34 @@ class MainActivity : ComponentActivity() {
         paso = Paso.NADA
         botonSiguiente.isEnabled = false
         estado.text = "Listo: ${listaDni.size} DNI consultados. Preparando el mail…"
-        // Espera a que se termine de leer el último informe y abre el correo.
-        principal.postDelayed({ enviarPorMail() }, 5000)
+        esperarInformesYMandarMail(turno)
+    }
+
+    /**
+     * Abre el correo recién cuando terminaron de descargarse y leerse todos los informes,
+     * así la planilla va completa. Si a los 3 minutos alguno sigue pendiente, la manda igual y avisa.
+     */
+    private fun esperarInformesYMandarMail(t: Int, segundos: Int = 0) {
+        if (t != turno) return // empezó otra consulta
+        when {
+            informesPendientes.isEmpty() -> {
+                // Pausa breve por si la última orden todavía estaba por empezar a bajar.
+                if (segundos < 2) {
+                    principal.postDelayed({ esperarInformesYMandarMail(t, segundos + 1) }, 1000)
+                } else {
+                    estado.text = "Listo: ${listaDni.size} DNI consultados."
+                    enviarPorMail()
+                }
+            }
+            segundos < 180 -> {
+                estado.text = "Terminando de leer ${informesPendientes.size} informe(s) antes de mandar el mail…"
+                principal.postDelayed({ esperarInformesYMandarMail(t, segundos + 1) }, 1000)
+            }
+            else -> {
+                aviso("${informesPendientes.size} informe(s) no terminaron de bajar: revisalos en la intranet.")
+                enviarPorMail()
+            }
+        }
     }
 
     private fun consultarDniActual() {
@@ -459,6 +511,9 @@ class MainActivity : ComponentActivity() {
             programarPaso(1500)
         }
     }
+
+    /** true mientras la consulta automática está recorriendo órdenes de un DNI. */
+    private fun consultaEnCurso() = paso != Paso.NADA || volviendoABusqueda
 
     private fun cambiarPaso(nuevo: Paso) {
         paso = nuevo
@@ -558,6 +613,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun informeDescargado() {
+        // La descarga ya empezó: se cierra la ventana de esta orden antes de pasar a la siguiente.
+        cerrarVentanaInforme()
         ordenActual++
         if (totalOrdenes in 1..ordenActual) {
             terminarDni()
@@ -689,6 +746,7 @@ class MainActivity : ComponentActivity() {
             val dniDelInforme = listaDni.getOrNull(indiceActual) ?: ""
             datos.edit().putString("dni_$id", dniDelInforme).apply()
 
+            informesPendientes.add(id)
             esperarYLeer(id)
         } catch (e: Exception) {
             aviso("No se pudo iniciar la descarga: ${e.message}")
@@ -704,16 +762,27 @@ class MainActivity : ComponentActivity() {
             if (c.moveToFirst() && columna >= 0) c.getInt(columna) else -1
         }
 
-        when (estadoDescarga) {
-            DownloadManager.STATUS_SUCCESSFUL -> leerInforme(id)
-            DownloadManager.STATUS_FAILED -> aviso("No se pudo descargar el informe.")
-            else -> if (intento < 120) principal.postDelayed({ esperarYLeer(id, intento + 1) }, 1000)
+        when {
+            estadoDescarga == DownloadManager.STATUS_SUCCESSFUL -> leerInforme(id)
+            estadoDescarga == DownloadManager.STATUS_FAILED || intento >= 120 -> {
+                val dni = datos.getString("dni_$id", "").orEmpty()
+                val motivo = if (estadoDescarga == DownloadManager.STATUS_FAILED) "falló" else "tardó demasiado"
+                aviso("La descarga de un informe del DNI $dni $motivo. Revisalo en la intranet.")
+                estado.text = "Un informe del DNI $dni no se pudo bajar ($motivo)."
+                gestorDescargas().remove(id)
+                informesPendientes.remove(id)
+            }
+            else -> principal.postDelayed({ esperarYLeer(id, intento + 1) }, 1000)
         }
     }
 
     /** Lee el texto del PDF, guarda sus resultados en la planilla y borra el PDF. */
     private fun leerInforme(id: Long) {
-        val uri = gestorDescargas().getUriForDownloadedFile(id) ?: return
+        val uri = gestorDescargas().getUriForDownloadedFile(id)
+        if (uri == null) {
+            informesPendientes.remove(id)
+            return
+        }
         val dniDelInforme = datos.getString("dni_$id", "").orEmpty()
 
         Thread {
@@ -730,16 +799,22 @@ class MainActivity : ComponentActivity() {
             }
 
             runOnUiThread {
-                if (texto.isBlank()) {
-                    aviso("No se pudo leer el informe del DNI $dniDelInforme.")
-                } else {
-                    guardarTextoDelInforme(dniDelInforme, texto)
-                    agregarResultados(dniDelInforme, LectorInforme.leer(texto))
-                    estado.text = "Informe del DNI $dniDelInforme leído."
+                when {
+                    texto.isBlank() -> aviso("No se pudo leer el informe del DNI $dniDelInforme.")
+                    // El mismo PDF bajado dos veces (la app reintenta tocar PDF): no se suma de nuevo.
+                    yaSeLeyo(dniDelInforme, texto) -> Unit
+                    else -> {
+                        guardarTextoDelInforme(dniDelInforme, texto)
+                        agregarResultados(dniDelInforme, LectorInforme.leer(texto))
+                        estado.text = "Informe del DNI $dniDelInforme leído."
+                    }
                 }
                 // El PDF ya no hace falta: se borra para no llenar Descargas.
                 gestorDescargas().remove(id)
-                cerrarVentanaInforme()
+                informesPendientes.remove(id)
+                // Consultando a mano: se cierra la ventana del informe. En la automática
+                // la cierra el recorrido, para no cerrar la ventana de la orden siguiente.
+                if (!consultaEnCurso()) cerrarVentanaInforme()
             }
         }.start()
     }
@@ -872,6 +947,15 @@ class MainActivity : ComponentActivity() {
 
     // ---------- Texto de los informes (para revisar cómo se leyeron) ----------
 
+    /** true si ese mismo informe (mismo DNI y mismo texto) ya se había leído. */
+    private fun yaSeLeyo(dni: String, texto: String): Boolean {
+        val textos = JSONArray(datos.getString("textos", "[]"))
+        return (0 until textos.length()).any { i ->
+            val t = textos.getJSONObject(i)
+            t.optString("dni") == dni && t.optString("texto") == texto
+        }
+    }
+
     private fun guardarTextoDelInforme(dni: String, texto: String) {
         val textos = JSONArray(datos.getString("textos", "[]"))
         textos.put(JSONObject().put("dni", dni).put("texto", texto))
@@ -902,7 +986,6 @@ class MainActivity : ComponentActivity() {
 
     /** Borra todo lo que creó la app: PDF, planilla, diagnósticos y datos de la sesión. */
     private fun limpiarTodo() {
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return
         // PDF descargados por la app.
         try {
             val ids = mutableListOf<Long>()
@@ -939,7 +1022,6 @@ class MainActivity : ComponentActivity() {
 
     /** Guarda (o reemplaza) un archivo de texto en Descargas. */
     private fun guardarEnDescargas(nombre: String, contenido: String) {
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return
         try {
             contentResolver.delete(
                 MediaStore.Downloads.EXTERNAL_CONTENT_URI,

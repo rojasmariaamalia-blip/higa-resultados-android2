@@ -49,9 +49,6 @@ object ArchivoResultados {
 
     /** Guarda (o reemplaza) la planilla en Descargas. Devuelve su dirección, o null si falló. */
     fun guardar(context: Context, filas: List<Fila>): Uri? {
-        // Descargas con MediaStore necesita Android 10 o más.
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return null
-
         val resolver = context.contentResolver
         borrar(context)
 
@@ -85,7 +82,6 @@ object ArchivoResultados {
 
     /** Borra la planilla de Descargas (y el CSV de versiones anteriores, si quedó). */
     fun borrar(context: Context) {
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return
         try {
             context.contentResolver.delete(
                 MediaStore.Downloads.EXTERNAL_CONTENT_URI,
