@@ -1,40 +1,56 @@
 package com.higa.resultados
 
+import android.Manifest
 import android.annotation.SuppressLint
-import android.os.Bundle
+import android.app.DownloadManager
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.SharedPreferences
-import android.view.Gravity
-import org.json.JSONArray
-import org.json.JSONObject
-import android.view.ViewGroup
-import android.widget.TableLayout
-import android.widget.TableRow
-import android.app.DownloadManager
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.os.Environment
-import android.webkit.URLUtil
-import android.widget.Toast
+import android.os.Message
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
-import android.webkit.WebView
+import android.webkit.DownloadListener
+import android.webkit.URLUtil
 import android.webkit.WebChromeClient
-
+import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TableLayout
+import android.widget.TableRow
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var web: WebView
     private var pdfWeb: WebView? = null
-    private lateinit var pdfContainer: android.widget.FrameLayout
+    private lateinit var pdfContainer: FrameLayout
     private lateinit var closePdfButton: Button
+    private lateinit var pdfListContainer: View
     private lateinit var dni: EditText
     private lateinit var from: EditText
     private lateinit var to: EditText
     private lateinit var status: TextView
+    private lateinit var progreso: ProgressBar
     private lateinit var nextButton: Button
     private lateinit var pdfTable: TableLayout
     private lateinit var preferencias: SharedPreferences
@@ -42,8 +58,16 @@ class MainActivity : ComponentActivity() {
     private var listaDni: List<String> = emptyList()
     private var indiceActual = 0
 
+    /** Último DNI consultado: se usa para registrar a quién pertenece cada PDF. */
+    private var dniEnConsulta = ""
+
+    /** Descarga en espera mientras se pide el permiso de almacenamiento (Android 6 a 9). */
+    private var descargaPendiente: (() -> Unit)? = null
+
     private val url =
         "http://higamdp.ddns.net:8070/intranet/higa/index.php?action=laboratorio&subaction=consulta-resultados"
+
+    private val formatoFecha = Regex("""\d{2}/\d{2}/\d{4}""")
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,216 +75,280 @@ class MainActivity : ComponentActivity() {
         setContentView(R.layout.activity_main)
 
         web = findViewById(R.id.webView)
-       pdfContainer = findViewById(R.id.pdfContainer)
-closePdfButton = findViewById(R.id.closePdfButton)
-pdfContainer.visibility = android.view.View.GONE
-closePdfButton.visibility = android.view.View.GONE
-dni = findViewById(R.id.dniInput)
+        pdfContainer = findViewById(R.id.pdfContainer)
+        closePdfButton = findViewById(R.id.closePdfButton)
+        pdfListContainer = findViewById(R.id.pdfListContainer)
+        dni = findViewById(R.id.dniInput)
         from = findViewById(R.id.fromDate)
         to = findViewById(R.id.toDate)
         status = findViewById(R.id.status)
+        progreso = findViewById(R.id.progressBar)
         nextButton = findViewById(R.id.nextButton)
         pdfTable = findViewById(R.id.pdfTable)
         preferencias = getSharedPreferences("pdf_descargados", MODE_PRIVATE)
 
+        pdfContainer.visibility = View.GONE
+        closePdfButton.visibility = View.GONE
+        progreso.visibility = View.GONE
+
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
-        web.settings.databaseEnabled = true
         web.settings.javaScriptCanOpenWindowsAutomatically = true
         web.settings.setSupportMultipleWindows(true)
 
         CookieManager.getInstance().setAcceptCookie(true)
 
         web.webViewClient = object : WebViewClient() {
-            override fun onPageFinished(
-                view: WebView?,
-                pageUrl: String?
-            ) {
-                status.text = "Página HIGA cargada"
+            override fun onPageFinished(view: WebView?, pageUrl: String?) {
+                status.text = if (listaDni.isNotEmpty() && indiceActual < listaDni.size) {
+                    "Resultados de $dniEnConsulta (${indiceActual + 1}/${listaDni.size})"
+                } else {
+                    "Página HIGA cargada"
+                }
             }
         }
 
-
-
-
-        val descargaPdf = android.webkit.DownloadListener {
-            descargaUrl, userAgent, contentDisposition, mimeType, contentLength ->
-
-            try {
-                val nombre = URLUtil.guessFileName(
-                    descargaUrl,
-                    contentDisposition,
-                    mimeType
-                )
-
-                val solicitud = DownloadManager.Request(Uri.parse(descargaUrl))
-                val cookies = CookieManager.getInstance().getCookie(descargaUrl)
-
-                if (!cookies.isNullOrEmpty()) {
-                    solicitud.addRequestHeader("Cookie", cookies)
-                }
-
-                if (!userAgent.isNullOrEmpty()) {
-                    solicitud.addRequestHeader("User-Agent", userAgent)
-                }
-
-                solicitud.setMimeType(mimeType ?: "application/pdf")
-                solicitud.setTitle(nombre)
-                solicitud.setDescription("Descargando resultado de laboratorio")
-                solicitud.setNotificationVisibility(
-                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
-                )
-                solicitud.setDestinationInExternalPublicDir(
-                    Environment.DIRECTORY_DOWNLOADS,
-                    nombre
-                )
-
-                val gestor = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-                val downloadId = gestor.enqueue(solicitud)
-                guardarPdfRegistro(downloadId, nombre)
-
-                Toast.makeText(
-                    this,
-                    "Descarga iniciada. Revisá Descargas.",
-                    Toast.LENGTH_LONG
-                ).show()
-
-            } catch (e: Exception) {
-                Toast.makeText(
-                    this,
-                    "No se pudo iniciar la descarga: ${e.message}",
-                    Toast.LENGTH_LONG
-                ).show()
+        val descargaPdf = DownloadListener { descargaUrl, userAgent, contentDisposition, mimeType, _ ->
+            pedirPermisoYDescargar {
+                descargar(descargaUrl, userAgent, contentDisposition, mimeType)
             }
         }
 
         web.setDownloadListener(descargaPdf)
 
-      web.webChromeClient = object : WebChromeClient() {
+        web.webChromeClient = object : WebChromeClient() {
 
-    override fun onCreateWindow(
-        view: WebView?,
-        isDialog: Boolean,
-        isUserGesture: Boolean,
-        resultMsg: android.os.Message?
-    ): Boolean {
+            @SuppressLint("SetJavaScriptEnabled")
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                val mensaje = resultMsg ?: return false
+                val transporte = mensaje.obj as? WebView.WebViewTransport ?: return false
 
-        val mensaje = resultMsg ?: return false
-        val transporte =
-            mensaje.obj as? WebView.WebViewTransport ?: return false
+                // Si había un documento abierto, se libera antes de abrir otro.
+                pdfWeb?.destroy()
 
-        val nuevoPdfWeb = WebView(this@MainActivity)
+                val nuevoPdfWeb = WebView(this@MainActivity)
+                nuevoPdfWeb.settings.javaScriptEnabled = true
+                nuevoPdfWeb.settings.domStorageEnabled = true
+                nuevoPdfWeb.webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, pageUrl: String?) {
+                        status.text = "Documento abierto"
+                    }
+                }
+                nuevoPdfWeb.webChromeClient = object : WebChromeClient() {
+                    override fun onCloseWindow(window: WebView?) {
+                        cerrarDocumento()
+                    }
+                }
+                nuevoPdfWeb.setDownloadListener(descargaPdf)
 
-        nuevoPdfWeb.settings.javaScriptEnabled = true
-        nuevoPdfWeb.settings.domStorageEnabled = true
+                pdfContainer.removeAllViews()
+                pdfContainer.addView(
+                    nuevoPdfWeb,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+                pdfWeb = nuevoPdfWeb
 
-        nuevoPdfWeb.webViewClient = object : WebViewClient() {
-            override fun onPageFinished(view: WebView?, pageUrl: String?) {
-                status.text = "Documento abierto"
+                pdfListContainer.visibility = View.GONE
+                web.visibility = View.GONE
+                pdfContainer.visibility = View.VISIBLE
+                closePdfButton.visibility = View.VISIBLE
+
+                transporte.webView = nuevoPdfWeb
+                mensaje.sendToTarget()
+                return true
             }
         }
 
-        nuevoPdfWeb.setDownloadListener(descargaPdf)
+        closePdfButton.setOnClickListener { cerrarDocumento() }
 
-        pdfContainer.removeAllViews()
-        pdfContainer.addView(
-            nuevoPdfWeb,
-            android.widget.FrameLayout.LayoutParams(
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        )
+        findViewById<Button>(R.id.searchButton).setOnClickListener { iniciarConsultas() }
 
-        pdfWeb = nuevoPdfWeb
-
-        web.visibility = android.view.View.GONE
-        pdfContainer.visibility = android.view.View.VISIBLE
-        closePdfButton.visibility = android.view.View.VISIBLE
-
-        transporte.webView = nuevoPdfWeb
-        mensaje.sendToTarget()
-
-        return true
-    }
-
-    override fun onCloseWindow(window: WebView?) {
-        pdfWeb?.destroy()
-        pdfWeb = null
-        pdfContainer.removeAllViews()
-
-        pdfContainer.visibility = android.view.View.GONE
-        closePdfButton.visibility = android.view.View.GONE
-        web.visibility = android.view.View.VISIBLE
-    }
-}
-
-        closePdfButton.setOnClickListener {
-
-    pdfWeb?.stopLoading()
-    pdfWeb?.destroy()
-    pdfWeb = null
-
-    pdfContainer.removeAllViews()
-    pdfContainer.visibility = android.view.View.GONE
-
-    closePdfButton.visibility = android.view.View.GONE
-    web.visibility = android.view.View.VISIBLE
-
-        }
-
-        web.loadUrl(url)
-
-        findViewById<Button>(R.id.searchButton).setOnClickListener {
-            iniciarConsultas()
-        }
-
-        nextButton.setOnClickListener {
-            siguienteDni()
-        }
+        nextButton.setOnClickListener { siguienteDni() }
 
         findViewById<Button>(R.id.pdfListButton).setOnClickListener {
-    actualizarTablaPdf()
-    web.visibility = android.view.View.GONE
-    pdfWeb?.visibility = android.view.View.GONE
-    pdfContainer.visibility = android.view.View.GONE
-    findViewById<android.view.View>(R.id.pdfListContainer).visibility =
-        android.view.View.VISIBLE
-
+            cerrarDocumento()
+            actualizarTablaPdf()
+            web.visibility = View.GONE
+            pdfListContainer.visibility = View.VISIBLE
         }
 
         findViewById<Button>(R.id.closePdfListButton).setOnClickListener {
-            findViewById<android.view.View>(R.id.pdfListContainer).visibility =
-                android.view.View.GONE
-            web.visibility = android.view.View.VISIBLE
+            pdfListContainer.visibility = View.GONE
+            web.visibility = View.VISIBLE
+        }
+
+        // Botón "atrás" del celular: primero cierra el documento o la lista,
+        // después vuelve atrás en la página, y recién al final sale de la app.
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    pdfContainer.visibility == View.VISIBLE -> cerrarDocumento()
+                    pdfListContainer.visibility == View.VISIBLE -> {
+                        pdfListContainer.visibility = View.GONE
+                        web.visibility = View.VISIBLE
+                    }
+                    web.canGoBack() -> web.goBack()
+                    else -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    }
+                }
+            }
+        })
+
+        if (savedInstanceState == null) {
+            web.loadUrl(url)
+        } else {
+            web.restoreState(savedInstanceState)
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        web.saveState(outState)
+    }
+
+    override fun onDestroy() {
+        pdfWeb?.destroy()
+        pdfWeb = null
+        web.destroy()
+        super.onDestroy()
+    }
+
+    private fun cerrarDocumento() {
+        pdfWeb?.stopLoading()
+        pdfWeb?.destroy()
+        pdfWeb = null
+
+        pdfContainer.removeAllViews()
+        pdfContainer.visibility = View.GONE
+        closePdfButton.visibility = View.GONE
+        if (pdfListContainer.visibility != View.VISIBLE) {
+            web.visibility = View.VISIBLE
+        }
+    }
+
+    // ---------- Descargas ----------
+
+    private fun pedirPermisoYDescargar(accion: () -> Unit) {
+        // En Android 6 a 9 guardar en "Descargas" requiere permiso de almacenamiento.
+        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.M..Build.VERSION_CODES.P &&
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            descargaPendiente = accion
+            requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), PEDIDO_PERMISO)
+        } else {
+            accion()
+        }
+    }
+
+    @Deprecated("Se usa por compatibilidad con Android 6 a 9")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != PEDIDO_PERMISO) return
+
+        val accion = descargaPendiente
+        descargaPendiente = null
+
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            accion?.invoke()
+        } else {
+            aviso("Sin permiso de almacenamiento no se puede guardar el PDF.")
+        }
+    }
+
+    private fun descargar(
+        descargaUrl: String,
+        userAgent: String?,
+        contentDisposition: String?,
+        mimeType: String?
+    ) {
+        if (!URLUtil.isHttpUrl(descargaUrl) && !URLUtil.isHttpsUrl(descargaUrl)) {
+            aviso("Este documento no se puede descargar directamente. Abrilo y usá la opción de compartir o imprimir.")
+            return
+        }
+
+        try {
+            val tipo = if (mimeType.isNullOrBlank() || mimeType == "application/octet-stream") {
+                "application/pdf"
+            } else {
+                mimeType
+            }
+
+            var nombre = URLUtil.guessFileName(descargaUrl, contentDisposition, tipo)
+            if (tipo == "application/pdf" && !nombre.endsWith(".pdf", ignoreCase = true)) {
+                nombre = nombre.substringBeforeLast('.') + ".pdf"
+            }
+            // Antepone el DNI para que los archivos de distintos pacientes no se pisen ni confundan.
+            if (dniEnConsulta.isNotEmpty() && !nombre.startsWith(dniEnConsulta)) {
+                nombre = "${dniEnConsulta}_$nombre"
+            }
+
+            val solicitud = DownloadManager.Request(Uri.parse(descargaUrl))
+
+            val cookies = CookieManager.getInstance().getCookie(descargaUrl)
+            if (!cookies.isNullOrEmpty()) {
+                solicitud.addRequestHeader("Cookie", cookies)
+            }
+            if (!userAgent.isNullOrEmpty()) {
+                solicitud.addRequestHeader("User-Agent", userAgent)
+            }
+
+            solicitud.setMimeType(tipo)
+            solicitud.setTitle(nombre)
+            solicitud.setDescription("Descargando resultado de laboratorio")
+            solicitud.setNotificationVisibility(
+                DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+            )
+            solicitud.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, nombre)
+
+            val gestor = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+            val downloadId = gestor.enqueue(solicitud)
+            guardarPdfRegistro(downloadId, nombre)
+
+            aviso("Descarga iniciada. Revisá Descargas.")
+        } catch (e: Exception) {
+            aviso("No se pudo iniciar la descarga: ${e.message}")
+        }
+    }
 
     private fun guardarPdfRegistro(downloadId: Long, nombre: String) {
-        val registros = JSONArray(preferencias.getString("lista", "[]"))
+        val registros = leerRegistros()
         val registro = JSONObject()
 
         registro.put("id", downloadId)
-        registro.put(
-            "dni",
-            listaDni.getOrNull(indiceActual) ?: dni.text.toString().trim()
-        )
+        registro.put("dni", dniEnConsulta)
         registro.put("nombre", nombre)
         registro.put(
             "fecha",
-            java.text.SimpleDateFormat(
-                "dd/MM/yyyy HH:mm",
-                java.util.Locale.getDefault()
-            ).format(java.util.Date())
+            SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
         )
 
         registros.put(registro)
         preferencias.edit().putString("lista", registros.toString()).apply()
 
-        runOnUiThread {
-            actualizarTablaPdf()
-        }
+        runOnUiThread { actualizarTablaPdf() }
     }
+
+    private fun leerRegistros(): JSONArray =
+        try {
+            JSONArray(preferencias.getString("lista", "[]"))
+        } catch (e: Exception) {
+            JSONArray()
+        }
 
     private fun actualizarTablaPdf() {
         pdfTable.removeAllViews()
@@ -276,11 +364,12 @@ dni = findViewById(R.id.dniInput)
         }
         pdfTable.addView(encabezado)
 
-        val registros = JSONArray(preferencias.getString("lista", "[]"))
+        val registros = leerRegistros()
 
-        for (i in 0 until registros.length()) {
-            val registro = registros.getJSONObject(i)
-            val id = registro.getLong("id")
+        for (i in registros.length() - 1 downTo 0) { // Las descargas más nuevas arriba.
+            val registro = registros.optJSONObject(i) ?: continue
+            val id = registro.optLong("id", -1L)
+            if (id < 0) continue
             val fila = TableRow(this)
 
             fun agregarTexto(valor: String) {
@@ -296,58 +385,16 @@ dni = findViewById(R.id.dniInput)
             agregarTexto(registro.optString("fecha"))
             agregarTexto(registro.optString("nombre"))
 
-            val acciones = android.widget.LinearLayout(this)
-            acciones.orientation = android.widget.LinearLayout.VERTICAL
+            val acciones = LinearLayout(this)
+            acciones.orientation = LinearLayout.VERTICAL
 
             val abrir = Button(this)
             abrir.text = "Abrir"
-            abrir.setOnClickListener {
-                try {
-                    val gestor = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-                    val uri = gestor.getUriForDownloadedFile(id)
-
-                    if (uri == null) {
-                        Toast.makeText(
-                            this,
-                            "El PDF todavía no está disponible.",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    } else {
-                        val intent = Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(uri, "application/pdf")
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        startActivity(intent)
-                    }
-                } catch (e: Exception) {
-                    Toast.makeText(
-                        this,
-                        "No se pudo abrir el PDF.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
+            abrir.setOnClickListener { abrirPdf(id) }
 
             val eliminar = Button(this)
             eliminar.text = "Eliminar"
-            eliminar.setOnClickListener {
-                val gestor = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-                gestor.remove(id)
-
-                val nuevos = JSONArray()
-                for (j in 0 until registros.length()) {
-                    val elemento = registros.getJSONObject(j)
-                    if (elemento.getLong("id") != id) {
-                        nuevos.put(elemento)
-                    }
-                }
-
-                preferencias.edit()
-                    .putString("lista", nuevos.toString())
-                    .apply()
-
-                actualizarTablaPdf()
-            }
+            eliminar.setOnClickListener { eliminarPdf(id) }
 
             acciones.addView(abrir)
             acciones.addView(eliminar)
@@ -365,41 +412,114 @@ dni = findViewById(R.id.dniInput)
         }
     }
 
-    private fun iniciarConsultas() {from.setText("01/01/${java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)}")
-to.setText(
-    String.format(
-        "%02d/%02d/%04d",
-        java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_MONTH),
-        java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1,
-        java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
-    )
-)
+    private fun abrirPdf(id: Long) {
+        val gestor = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+        val uri = try {
+            gestor.getUriForDownloadedFile(id)
+        } catch (e: Exception) {
+            null
+        }
 
-        listaDni = dni.text.toString()
-            .lines()
-            .map { it.trim() }
-            .filter {
-                it.isNotEmpty() &&
-                it.all { c -> c.isDigit() }
-            }
-
-        if (listaDni.isEmpty()) {
-            status.text = "Ingresá al menos un DNI"
+        if (uri == null) {
+            aviso("El PDF todavía no está disponible (sigue descargando o falló la descarga).")
             return
         }
 
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/pdf")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        try {
+            startActivity(intent)
+        } catch (e: ActivityNotFoundException) {
+            aviso("No hay ninguna app para ver PDF. Instalá un lector de PDF.")
+        } catch (e: Exception) {
+            aviso("No se pudo abrir el PDF.")
+        }
+    }
+
+    private fun eliminarPdf(id: Long) {
+        val gestor = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+        try {
+            gestor.remove(id)
+        } catch (e: Exception) {
+            // Si el archivo ya no existe, igual se quita de la lista.
+        }
+
+        val registros = leerRegistros()
+        val nuevos = JSONArray()
+        for (j in 0 until registros.length()) {
+            val elemento = registros.optJSONObject(j) ?: continue
+            if (elemento.optLong("id", -1L) != id) {
+                nuevos.put(elemento)
+            }
+        }
+
+        preferencias.edit().putString("lista", nuevos.toString()).apply()
+        actualizarTablaPdf()
+    }
+
+    // ---------- Consultas ----------
+
+    private fun iniciarConsultas() {
+        val hoy = Calendar.getInstance()
+
+        // Solo se completan las fechas si quedaron vacías: antes se pisaban siempre
+        // y se perdían las fechas que había escrito la persona.
+        if (from.text.isBlank()) {
+            from.setText(String.format(Locale.US, "01/01/%04d", hoy.get(Calendar.YEAR)))
+        }
+        if (to.text.isBlank()) {
+            to.setText(
+                String.format(
+                    Locale.US,
+                    "%02d/%02d/%04d",
+                    hoy.get(Calendar.DAY_OF_MONTH),
+                    hoy.get(Calendar.MONTH) + 1,
+                    hoy.get(Calendar.YEAR)
+                )
+            )
+        }
+
+        val fechaDesde = from.text.toString().trim()
+        val fechaHasta = to.text.toString().trim()
+        if (!formatoFecha.matches(fechaDesde) || !formatoFecha.matches(fechaHasta)) {
+            status.text = "Revisá las fechas: tienen que ser dd/mm/aaaa"
+            return
+        }
+
+        listaDni = dni.text.toString()
+            .lines()
+            // Acepta DNI pegados con puntos o espacios (ej. 30.123.456).
+            .map { linea -> linea.filter { it.isDigit() } }
+            .filter { it.length in 6..9 }
+            .distinct()
+
+        if (listaDni.isEmpty()) {
+            status.text = "Ingresá al menos un DNI válido"
+            return
+        }
+
+        progreso.max = listaDni.size
+        progreso.progress = 0
+        progreso.visibility = View.VISIBLE
+
+        cerrarDocumento()
+        pdfListContainer.visibility = View.GONE
+        web.visibility = View.VISIBLE
+
         indiceActual = 0
         nextButton.isEnabled = false
-
         consultarActual()
     }
 
     private fun siguienteDni() {
-
         indiceActual++
 
         if (indiceActual >= listaDni.size) {
             status.text = "Consultas terminadas: ${listaDni.size}"
+            progreso.progress = listaDni.size
             nextButton.isEnabled = false
             return
         }
@@ -409,152 +529,114 @@ to.setText(
     }
 
     private fun consultarActual() {
-
         val documento = listaDni[indiceActual]
-        val fechaDesde = from.text.toString().trim()
-        val fechaHasta = to.text.toString().trim()
+        dniEnConsulta = documento
+        progreso.progress = indiceActual + 1
 
-        status.text =
-            "Consultando $documento (${indiceActual + 1}/${listaDni.size})"
+        // Los valores se pasan como texto JSON para que una comilla u otro
+        // carácter raro no rompa el JavaScript.
+        val jsDocumento = JSONObject.quote(documento)
+        val jsDesde = JSONObject.quote(from.text.toString().trim())
+        val jsHasta = JSONObject.quote(to.text.toString().trim())
+
+        status.text = "Consultando $documento (${indiceActual + 1}/${listaDni.size})"
 
         val javascript = """
             (function() {
 
                 function setValue(element, value) {
                     if (!element) return;
-
-                    var setter =
-                        Object.getOwnPropertyDescriptor(
-                            HTMLInputElement.prototype,
-                            'value'
-                        );
-
+                    var setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
                     if (setter && setter.set) {
                         setter.set.call(element, value);
                     } else {
                         element.value = value;
                     }
-
-                    element.dispatchEvent(
-                        new Event('input', {bubbles:true})
-                    );
-
-                    element.dispatchEvent(
-                        new Event('change', {bubbles:true})
-                    );
+                    element.dispatchEvent(new Event('input', {bubbles: true}));
+                    element.dispatchEvent(new Event('change', {bubbles: true}));
                 }
 
-                var selects =
-                    [...document.querySelectorAll('select')];
+                function texto(x) {
+                    return (x.name || '') + ' ' + (x.id || '') + ' ' + (x.placeholder || '');
+                }
 
-                var documentSelect =
-                    selects.find(function(select) {
-                        return /D\.?N\.?I\.?|DNI/i.test(
-                            select.innerText || ''
-                        );
+                var documentSelect = [].slice.call(document.querySelectorAll('select'))
+                    .find(function(select) {
+                        return /D\.?N\.?I/i.test(select.innerText || '');
                     });
 
                 if (documentSelect) {
-
-                    var option =
-                        [...documentSelect.options].find(
-                            function(o) {
-                                return /D\.?N\.?I\.?|DNI/i.test(o.text);
-                            }
-                        );
-
+                    var option = [].slice.call(documentSelect.options).find(function(o) {
+                        return /D\.?N\.?I/i.test(o.text);
+                    });
                     if (option) {
-
-                        documentSelect.value =
-                            option.value;
-
-                        documentSelect.dispatchEvent(
-                            new Event('change', {
-                                bubbles:true
-                            })
-                        );
+                        documentSelect.value = option.value;
+                        documentSelect.dispatchEvent(new Event('change', {bubbles: true}));
                     }
                 }
 
-                var inputs =
-                    [...document.querySelectorAll('input')]
+                var inputs = [].slice.call(document.querySelectorAll('input'))
                     .filter(function(x) {
-                        return x.offsetParent !== null;
+                        var tipo = (x.type || '').toLowerCase();
+                        return x.offsetParent !== null &&
+                            ['button', 'submit', 'reset', 'checkbox', 'radio', 'hidden', 'image', 'file'].indexOf(tipo) < 0;
                     });
 
-                var documentInput =
-                    inputs.find(function(x) {
+                var dateInputs = inputs.filter(function(x) {
+                    return /date|fecha|desde|hasta/i.test(texto(x)) || (x.type || '') === 'date';
+                });
 
-                        return /dni|document|documento/i.test(
-                            (x.name || '') + ' ' +
-                            (x.id || '') + ' ' +
-                            (x.placeholder || '')
-                        );
-                    });
+                var documentInput = inputs.find(function(x) {
+                    return /dni|document|documento|nro/i.test(texto(x)) && dateInputs.indexOf(x) < 0;
+                });
 
-                if (!documentInput && inputs.length > 0) {
-                    documentInput = inputs[0];
+                if (!documentInput) {
+                    documentInput = inputs.find(function(x) { return dateInputs.indexOf(x) < 0; });
                 }
 
-                setValue(
-                    documentInput,
-                    '$documento'
-                );
+                if (!documentInput) return 'sin-campo-dni';
 
-                var dateInputs =
-                    inputs.filter(function(x) {
+                setValue(documentInput, $jsDocumento);
 
-                        return /date|fecha/i.test(
-                            (x.name || '') + ' ' +
-                            (x.id || '') + ' ' +
-                            (x.placeholder || '')
-                        );
-                    });
-
-                if (dateInputs[0] && '$fechaDesde') {
-                    setValue(
-                        dateInputs[0],
-                        '$fechaDesde'
-                    );
+                function fechaPara(campo, valor) {
+                    // Los campos type="date" esperan aaaa-mm-dd.
+                    if ((campo.type || '') === 'date') {
+                        var p = valor.split('/');
+                        return p.length === 3 ? p[2] + '-' + p[1] + '-' + p[0] : valor;
+                    }
+                    return valor;
                 }
 
-                if (dateInputs[1] && '$fechaHasta') {
-                    setValue(
-                        dateInputs[1],
-                        '$fechaHasta'
-                    );
-                }
+                if (dateInputs[0] && $jsDesde) setValue(dateInputs[0], fechaPara(dateInputs[0], $jsDesde));
+                if (dateInputs[1] && $jsHasta) setValue(dateInputs[1], fechaPara(dateInputs[1], $jsHasta));
 
                 setTimeout(function() {
-
-                    var buttons =
-                        [...document.querySelectorAll(
-                            'button,input,a'
-                        )];
-
-                    var buscar =
-                        buttons.find(function(x) {
-
-                            return /buscar/i.test(
-                                (x.innerText ||
-                                 x.value ||
-                                 '').trim()
-                            );
+                    var buscar = [].slice.call(document.querySelectorAll('button, input[type=submit], input[type=button], a'))
+                        .find(function(x) {
+                            return /buscar|consultar/i.test((x.innerText || x.value || '').trim());
                         });
-
-                    if (buscar) {
-                        buscar.click();
-                    }
-
+                    if (buscar) buscar.click();
                 }, 700);
 
+                return 'ok';
             })();
         """.trimIndent()
 
         web.evaluateJavascript(javascript) { resultado ->
             runOnUiThread {
                 nextButton.isEnabled = true
+                if (resultado?.contains("sin-campo-dni") == true) {
+                    status.text = "No encontré el campo de DNI. ¿Está abierta la pantalla de consulta y la sesión iniciada?"
+                }
             }
         }
+    }
+
+    private fun aviso(texto: String) {
+        Toast.makeText(this, texto, Toast.LENGTH_LONG).show()
+    }
+
+    private companion object {
+        const val PEDIDO_PERMISO = 1001
     }
 }
