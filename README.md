@@ -22,10 +22,3 @@ Al abrir y al cerrar la app se borra todo lo descargado (PDF, planilla, diagnós
 | `ScriptsWeb.kt` | Los pequeños programas que completan formularios y tocan botones en la página del HIGA |
 | `CredentialVault.kt` | Guarda usuario y contraseña cifrados |
 
-## Compilar
-```
-cd higa && ./gradlew assembleDebug
-```
-La APK queda en `higa/app/build/outputs/apk/debug/app-debug.apk`.
-
-No subir nunca credenciales, PDF ni planillas con datos de pacientes a este repositorio (es público).

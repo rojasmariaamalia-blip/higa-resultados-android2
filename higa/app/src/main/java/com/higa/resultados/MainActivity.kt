@@ -13,7 +13,9 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.util.Patterns
 import android.view.View
 import android.view.ViewGroup
@@ -119,6 +121,9 @@ class MainActivity : ComponentActivity() {
             limpiezaInicialHecha = true
         }
 
+        // Las fechas se escriben solo con números: las barras se ponen solas (dd/mm/aaaa).
+        ponerBarrasAutomaticas(campoDesde)
+        ponerBarrasAutomaticas(campoHasta)
         completarFechasPorDefecto(soloVacias = false)
 
         findViewById<Button>(R.id.accessHigaButton).setOnClickListener { mostrarDialogoAcceso() }
@@ -188,6 +193,53 @@ class MainActivity : ComponentActivity() {
         val haceDosMeses = (hoy.clone() as Calendar).apply { add(Calendar.MONTH, -2) }
         if (!soloVacias || campoDesde.text.isBlank()) campoDesde.setText(formato.format(haceDosMeses.time))
         if (!soloVacias || campoHasta.text.isBlank()) campoHasta.setText(formato.format(hoy.time))
+    }
+
+    /** Mientras se escribe, deja solo números y pone las barras: 1012 → 10/12, 101226 → 10/12/26. */
+    private fun ponerBarrasAutomaticas(campo: EditText) {
+        campo.addTextChangedListener(object : TextWatcher {
+            private var acomodando = false
+
+            override fun afterTextChanged(texto: Editable?) {
+                if (acomodando || texto == null) return
+                val numeros = texto.filter { it.isDigit() }.take(8).toString()
+                val conBarras = buildString {
+                    numeros.forEachIndexed { i, c ->
+                        if (i == 2 || i == 4) append('/')
+                        append(c)
+                    }
+                }
+                if (conBarras != texto.toString()) {
+                    acomodando = true
+                    texto.replace(0, texto.length, conBarras)
+                    acomodando = false
+                }
+            }
+
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+        })
+    }
+
+    /**
+     * Pasa la fecha escrita a dd/mm/aaaa (la que pide el HIGA).
+     * Acepta dd/mm/aa (año 26 → 2026) o dd/mm/aaaa. Devuelve null si está incompleta o no existe.
+     */
+    private fun fechaCompleta(escrita: String): String? {
+        val numeros = escrita.filter { it.isDigit() }
+        val (dia, mes, anio) = when (numeros.length) {
+            6 -> Triple(numeros.substring(0, 2), numeros.substring(2, 4), "20" + numeros.substring(4, 6))
+            8 -> Triple(numeros.substring(0, 2), numeros.substring(2, 4), numeros.substring(4, 8))
+            else -> return null
+        }
+        val formato = SimpleDateFormat("dd/MM/yyyy", Locale.US).apply { isLenient = false }
+        val texto = "$dia/$mes/$anio"
+        return try {
+            formato.parse(texto)
+            texto
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun aviso(texto: String) = Toast.makeText(this, texto, Toast.LENGTH_LONG).show()
@@ -316,6 +368,16 @@ class MainActivity : ComponentActivity() {
     private fun iniciarConsultas() {
         completarFechasPorDefecto(soloVacias = true)
 
+        // Revisa que las fechas estén completas (dd/mm/aa o dd/mm/aaaa).
+        val desde = fechaCompleta(campoDesde.text.toString())
+        val hasta = fechaCompleta(campoHasta.text.toString())
+        if (desde == null || hasta == null) {
+            estado.text = "Revisá las fechas: tienen que ser dd/mm/aa o dd/mm/aaaa"
+            return
+        }
+        campoDesde.setText(desde)
+        campoHasta.setText(hasta)
+
         listaDni = campoDni.text.toString()
             .split(Regex("[\\r\\n\\t ,;|]+"))
             .map { it.filter(Char::isDigit) }
@@ -369,8 +431,8 @@ class MainActivity : ComponentActivity() {
     private fun buscarDniActual() {
         val script = ScriptsWeb.buscarDni(
             documento = listaDni[indiceActual],
-            desde = campoDesde.text.toString().trim(),
-            hasta = campoHasta.text.toString().trim()
+            desde = fechaCompleta(campoDesde.text.toString()).orEmpty(),
+            hasta = fechaCompleta(campoHasta.text.toString()).orEmpty()
         )
         // Guarda la dirección de la lista antes de buscar, para notar cuando cambia.
         leerDireccionLista { antes ->

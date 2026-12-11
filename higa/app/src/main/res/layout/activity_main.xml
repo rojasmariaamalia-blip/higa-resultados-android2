@@ -27,16 +27,20 @@
         android:id="@+id/fromDate"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:hint="Fecha desde (dd/mm/aaaa)"
-        android:inputType="date"
+        android:hint="Fecha desde (solo números: ddmmaa)"
+        android:inputType="number"
+        android:digits="0123456789/"
+        android:maxLength="10"
         android:importantForAutofill="no" />
 
     <EditText
         android:id="@+id/toDate"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:hint="Fecha hasta (dd/mm/aaaa)"
-        android:inputType="date"
+        android:hint="Fecha hasta (solo números: ddmmaa)"
+        android:inputType="number"
+        android:digits="0123456789/"
+        android:maxLength="10"
         android:importantForAutofill="no" />
 
     <!-- Acciones -->
