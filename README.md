@@ -22,3 +22,8 @@ Al abrir y al cerrar la app se borra todo lo descargado (PDF, planilla, diagnós
 | `ScriptsWeb.kt` | Los pequeños programas que completan formularios y tocan botones en la página del HIGA |
 | `CredentialVault.kt` | Guarda usuario y contraseña cifrados |
 
+
+## Firma de la app
+La app se firma siempre con `higa/app/firma-higa.keystore` (configurado en `higa/app/build.gradle.kts`).
+Así cada versión nueva se instala encima de la anterior sin desinstalar, se compile donde se compile.
+No borrar ni reemplazar ese archivo: con otra clave, el celular obliga a desinstalar la app.
