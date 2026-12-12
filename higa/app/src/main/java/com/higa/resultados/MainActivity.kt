@@ -99,6 +99,9 @@ class MainActivity : ComponentActivity() {
     // Informes que se están descargando o leyendo. El mail se abre recién cuando queda vacío.
     private val informesPendientes = mutableSetOf<Long>()
 
+    // Informes leídos en la consulta actual (para el aviso de planilla completa).
+    private var informesLeidos = 0
+
     private val principal = Handler(Looper.getMainLooper())
 
     // =====================================================================
@@ -396,26 +399,32 @@ class MainActivity : ComponentActivity() {
         cerrarVentanaInforme()
 
         if (loginsSeguidos >= 2) {
-            fallo("No pude volver a entrar a la intranet: revisá usuario y contraseña en Acceso HIGA e ingresá a mano.")
+            fallo("No pude volver a entrar a la intranet: revisá usuario y contraseña en Acceso HIGA e ingresá a mano.", sesion = true)
             return
         }
         val guardadas = credenciales.load()
         if (guardadas == null) {
-            fallo("Se cerró la sesión de la intranet y no hay usuario guardado en Acceso HIGA: ingresá a mano.")
+            fallo("Se venció la sesión del HIGA y no hay usuario guardado en Acceso HIGA: ingresá a mano.", sesion = true)
             return
         }
 
         loginsSeguidos++
         reanudarTrasLogin = true
         reingresoEnCurso = true
-        estado.text = "Se cerró la sesión de la intranet: vuelvo a entrar…"
+        estado.text = "Se venció la sesión del HIGA: vuelvo a entrar…"
+        aviso("Se venció la sesión del HIGA. Vuelvo a entrar sola y sigo con la consulta.")
+        Avisos.mostrar(
+            this, Avisos.SESION, "Se venció la sesión del HIGA",
+            "Estoy volviendo a entrar con el usuario guardado. La consulta sigue sola desde el DNI " +
+                "${indiceActual + 1} de ${listaDni.size}."
+        )
         val (usuario, clave) = guardadas
         web.evaluateJavascript(ScriptsWeb.completarLogin(usuario, clave)) { resultado ->
             if (resultado?.contains("CAMPOS_COMPLETADOS") == true) {
                 web.evaluateJavascript(ScriptsWeb.TOCAR_INGRESAR) { reingresoEnCurso = false }
             } else {
                 reingresoEnCurso = false
-                fallo("Se cerró la sesión y no encontré el formulario para volver a entrar: ingresá a mano.")
+                fallo("Se venció la sesión del HIGA y no encontré el formulario para volver a entrar: ingresá a mano.", sesion = true)
             }
         }
     }
@@ -482,6 +491,9 @@ class MainActivity : ComponentActivity() {
 
         // Muestra los DNI ordenados, uno por línea.
         campoDni.setText(listaDni.joinToString("\n"))
+        Avisos.pedirPermisoSiHaceFalta(this)
+        listOf(Avisos.SESION, Avisos.PLANILLA, Avisos.CONSULTA_FRENADA).forEach { Avisos.quitar(this, it) }
+        informesLeidos = 0
         indiceActual = 0
         consultarDniActual()
     }
@@ -514,7 +526,7 @@ class MainActivity : ComponentActivity() {
                 if (segundos < 2) {
                     principal.postDelayed({ esperarInformesYMandarMail(t, segundos + 1) }, 1000)
                 } else {
-                    estado.text = "Listo: ${listaDni.size} DNI consultados."
+                    avisarPlanillaCompleta(faltan = 0)
                     mantenerPantallaPrendida(false)
                     enviarPorMail()
                 }
@@ -524,11 +536,29 @@ class MainActivity : ComponentActivity() {
                 principal.postDelayed({ esperarInformesYMandarMail(t, segundos + 1) }, 1000)
             }
             else -> {
-                aviso("${informesPendientes.size} informe(s) no terminaron de bajar: revisalos en la intranet.")
+                avisarPlanillaCompleta(faltan = informesPendientes.size)
                 mantenerPantallaPrendida(false)
                 enviarPorMail()
             }
         }
+    }
+
+    /** Avisa (en pantalla y con una notificación con sonido) que la planilla ya tiene todo lo consultado. */
+    private fun avisarPlanillaCompleta(faltan: Int) {
+        val dni = "${listaDni.size} DNI"
+        val (titulo, texto) = when {
+            informesLeidos == 0 && faltan == 0 ->
+                "Consulta terminada" to "Se consultaron $dni y no se encontraron informes del CEMA para descargar."
+            faltan == 0 ->
+                "Planilla completa ✔" to "Ya podés descargarla: resultados_higa.xlsx está en Descargas con " +
+                    "$informesLeidos informe(s) de $dni. Se abre el mail para mandarla."
+            else ->
+                "Planilla lista, con faltantes" to "resultados_higa.xlsx está en Descargas con $informesLeidos " +
+                    "informe(s) de $dni, pero $faltan no terminaron de bajar: revisalos en la intranet."
+        }
+        estado.text = "$titulo: $texto"
+        aviso(texto)
+        Avisos.mostrar(this, Avisos.PLANILLA, titulo, texto, error = faltan > 0)
     }
 
     private fun consultarDniActual() {
@@ -714,7 +744,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Si algo falla: avisa, deja seguir a mano y guarda un diagnóstico en Descargas. */
-    private fun fallo(motivo: String) {
+    private fun fallo(motivo: String, sesion: Boolean = false) {
         consultaActiva = false
         reanudarTrasLogin = false
         loginsSeguidos = 0
@@ -723,6 +753,19 @@ class MainActivity : ComponentActivity() {
         temporizador.removeCallbacksAndMessages(null)
         botonSiguiente.isEnabled = true
         estado.text = "$motivo Tocá los botones a mano y después SIGUIENTE DNI."
+
+        val dniActual = "DNI ${indiceActual + 1} de ${listaDni.size}"
+        if (sesion) {
+            Avisos.mostrar(this, Avisos.SESION, "Se venció la sesión del HIGA", "$motivo La consulta quedó frenada en el $dniActual.", error = true)
+            AlertDialog.Builder(this)
+                .setTitle("Se venció la sesión del HIGA")
+                .setMessage("$motivo\n\nLa consulta quedó frenada en el $dniActual. Cuando vuelvas a entrar, " +
+                    "buscá ese DNI a mano y después tocá SIGUIENTE DNI.")
+                .setPositiveButton("Entendido", null)
+                .show()
+        } else {
+            Avisos.mostrar(this, Avisos.CONSULTA_FRENADA, "La consulta se frenó", "$motivo ($dniActual)", error = true)
+        }
 
         web.evaluateJavascript(ScriptsWeb.DIAGNOSTICO) { r ->
             guardarDiagnostico("Paso fallido: $motivo\nURL: ${web.url}\n" + textoJs(r))
@@ -882,6 +925,7 @@ class MainActivity : ComponentActivity() {
                     else -> {
                         guardarTextoDelInforme(dniDelInforme, texto)
                         agregarResultados(dniDelInforme, LectorInforme.leer(texto))
+                        informesLeidos++
                         estado.text = "Informe del DNI $dniDelInforme leído."
                     }
                 }
