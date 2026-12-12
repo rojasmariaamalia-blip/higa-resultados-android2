@@ -19,6 +19,7 @@ import android.text.TextWatcher
 import android.util.Patterns
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.URLUtil
@@ -263,6 +264,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Mientras consulta, la pantalla no se apaga (si se apaga, Android puede frenar la consulta). */
+    private fun mantenerPantallaPrendida(prendida: Boolean) {
+        if (prendida) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
     private fun aviso(texto: String) = Toast.makeText(this, texto, Toast.LENGTH_LONG).show()
 
     // =====================================================================
@@ -348,6 +355,20 @@ class MainActivity : ComponentActivity() {
 
         if (!esLogin) {
             loginCompletado = false
+            if (reanudarTrasLogin) {
+                // Volvió a entrar: retoma desde el DNI en el que iba.
+                reanudarTrasLogin = false
+                loginsSeguidos = 0
+                estado.text = "Sesión renovada. Sigo con el DNI ${indiceActual + 1} de ${listaDni.size}…"
+                val t = turno
+                principal.postDelayed({ if (t == turno) consultarDniActual() }, 1500)
+            }
+            return
+        }
+
+        // La sesión venció en medio de una consulta: vuelve a entrar sola y sigue.
+        if (consultaActiva) {
+            reingresarAutomaticamente()
             return
         }
         if (loginCompletado) return
@@ -357,6 +378,44 @@ class MainActivity : ComponentActivity() {
             if (resultado?.contains("CAMPOS_COMPLETADOS") == true) {
                 loginCompletado = true
                 estado.text = "Usuario y contraseña preparados."
+            }
+        }
+    }
+
+    /**
+     * Completa usuario y contraseña y toca "Ingresar". Hasta 2 intentos seguidos:
+     * si vuelve a aparecer el login (por ejemplo, contraseña cambiada), se frena y avisa.
+     */
+    private fun reingresarAutomaticamente() {
+        if (reingresoEnCurso) return
+        // Frena los pasos pendientes de la consulta mientras vuelve a entrar.
+        turno++
+        temporizador.removeCallbacksAndMessages(null)
+        paso = Paso.NADA
+        volviendoABusqueda = false
+        cerrarVentanaInforme()
+
+        if (loginsSeguidos >= 2) {
+            fallo("No pude volver a entrar a la intranet: revisá usuario y contraseña en Acceso HIGA e ingresá a mano.")
+            return
+        }
+        val guardadas = credenciales.load()
+        if (guardadas == null) {
+            fallo("Se cerró la sesión de la intranet y no hay usuario guardado en Acceso HIGA: ingresá a mano.")
+            return
+        }
+
+        loginsSeguidos++
+        reanudarTrasLogin = true
+        reingresoEnCurso = true
+        estado.text = "Se cerró la sesión de la intranet: vuelvo a entrar…"
+        val (usuario, clave) = guardadas
+        web.evaluateJavascript(ScriptsWeb.completarLogin(usuario, clave)) { resultado ->
+            if (resultado?.contains("CAMPOS_COMPLETADOS") == true) {
+                web.evaluateJavascript(ScriptsWeb.TOCAR_INGRESAR) { reingresoEnCurso = false }
+            } else {
+                reingresoEnCurso = false
+                fallo("Se cerró la sesión y no encontré el formulario para volver a entrar: ingresá a mano.")
             }
         }
     }
@@ -381,6 +440,12 @@ class MainActivity : ComponentActivity() {
     private var momentoToque = 0L
     private var ultimaDescarga = 0L
     private var volviendoABusqueda = false
+
+    // true desde que arranca la consulta hasta que termina o falla.
+    private var consultaActiva = false
+    private var reanudarTrasLogin = false
+    private var loginsSeguidos = 0
+    private var reingresoEnCurso = false // completando el login: ignora avisos repetidos de la misma página
 
     // Cada DNI nuevo cambia este número: así se ignoran temporizadores del DNI anterior.
     private var turno = 0
@@ -429,6 +494,7 @@ class MainActivity : ComponentActivity() {
         }
 
         // Terminaron todos los DNI.
+        consultaActiva = false
         turno++
         paso = Paso.NADA
         botonSiguiente.isEnabled = false
@@ -449,6 +515,7 @@ class MainActivity : ComponentActivity() {
                     principal.postDelayed({ esperarInformesYMandarMail(t, segundos + 1) }, 1000)
                 } else {
                     estado.text = "Listo: ${listaDni.size} DNI consultados."
+                    mantenerPantallaPrendida(false)
                     enviarPorMail()
                 }
             }
@@ -458,12 +525,15 @@ class MainActivity : ComponentActivity() {
             }
             else -> {
                 aviso("${informesPendientes.size} informe(s) no terminaron de bajar: revisalos en la intranet.")
+                mantenerPantallaPrendida(false)
                 enviarPorMail()
             }
         }
     }
 
     private fun consultarDniActual() {
+        consultaActiva = true
+        mantenerPantallaPrendida(true)
         turno++
         paso = Paso.NADA
         temporizador.removeCallbacksAndMessages(null)
@@ -645,6 +715,10 @@ class MainActivity : ComponentActivity() {
 
     /** Si algo falla: avisa, deja seguir a mano y guarda un diagnóstico en Descargas. */
     private fun fallo(motivo: String) {
+        consultaActiva = false
+        reanudarTrasLogin = false
+        loginsSeguidos = 0
+        mantenerPantallaPrendida(false)
         paso = Paso.NADA
         temporizador.removeCallbacksAndMessages(null)
         botonSiguiente.isEnabled = true

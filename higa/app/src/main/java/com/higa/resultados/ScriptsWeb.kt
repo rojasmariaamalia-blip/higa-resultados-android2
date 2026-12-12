@@ -43,6 +43,16 @@ object ScriptsWeb {
         })();
     """.trimIndent()
 
+    /** Toca "Ingresar" en la página de login (se usa solo si la sesión venció en medio de una consulta). */
+    const val TOCAR_INGRESAR = """
+        (function() {
+            var ingresar = document.getElementById('btningresar');
+            if (!ingresar) return 'NO';
+            ingresar.click();
+            return 'OK';
+        })();
+    """
+
     // ---------------------------------------------------------------------
     //  Búsqueda por DNI
     // ---------------------------------------------------------------------
