@@ -122,8 +122,8 @@ object ScriptsWeb {
 
     /**
      * Toca el ícono PDF de la orden número [indice] (0 = la primera) en la lista del paciente.
-     * Solo cuenta las órdenes que dicen PLANTA · DERIVACION · CEMA GRAL. PUEYRREDON:
-     * las demás (ambulatorio, internación…) se saltean.
+     * Solo cuenta las órdenes PLANTA · DERIVACION cuyo origen es CEMA GRAL. PUEYRREDON
+     * o CENTRO DE SALUD: las demás (ambulatorio, internación…) se saltean.
      *
      * Si la lista está dividida en páginas, primero intenta mostrar todas las órdenes
      * juntas ("Mostrar Todos"). Si aun así quedan páginas, avisa con masPaginas: true
@@ -178,7 +178,14 @@ object ScriptsWeb {
                     var info = (document.body ? document.body.innerText : '')
                         .match(/(\d+)\s*(?:a|al|-|to)\s*(\d+)\s*(?:de|of)\s*(\d+)\s*(?:registros|entradas|entries|resultados|[oó]rdenes)/i);
                     var faltan = info ? parseInt(info[2], 10) < parseInt(info[3], 10) : false;
-                    return siguiente || faltan;
+                    // Formato de la lista del HIGA: "Página [1] de N".
+                    var paginas = (document.body ? document.body.innerText : '').match(/P[aá]gina\s*\d*\s*de\s*(\d+)/i);
+                    var variasPaginas = paginas ? parseInt(paginas[1], 10) > 1 : false;
+                    // Botón "siguiente" con ícono (sin texto) que no esté deshabilitado.
+                    var botonSiguiente = Array.from(document.querySelectorAll('[id^="next_"], .ui-icon-seek-next'))
+                        .map(function(b) { return b.closest('td, a, button, li') || b; })
+                        .some(function(b) { return vis(b) && !/disabled/i.test(b.className || ''); });
+                    return siguiente || faltan || variasPaginas || botonSiguiente;
                 }
 
                 function controles(tr) {
@@ -212,13 +219,14 @@ object ScriptsWeb {
                     return JSON.stringify({estado: hayEncabezado ? 'SIN_ORDENES' : 'NO_LISTA'});
                 }
 
-                // Solo las órdenes derivadas desde el CEMA (sin importar mayúsculas, tildes ni saltos de línea).
+                // Solo las órdenes derivadas desde el CEMA o un centro de salud
+                // (sin importar mayúsculas, tildes ni saltos de línea).
                 var todas = filas.length;
                 filas = filas.filter(function(tr) {
                     var t = (tr.innerText || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
                         .replace(/\s+/g, ' ').toUpperCase();
                     return /\bPLANTA\b/.test(t) && /\bDERIVACION\b/.test(t) &&
-                        /\bCEMA\b.*\bGRAL\b\.?\s*PUEYRREDON\b/.test(t);
+                        (/\bCEMA\b.*\bGRAL\b\.?\s*PUEYRREDON\b/.test(t) || /\bCENTRO\s+DE\s+SALUD\b/.test(t));
                 });
                 if (filas.length === 0) {
                     return JSON.stringify({estado: 'SIN_CEMA', todas: todas, masPaginas: quedanPaginas()});

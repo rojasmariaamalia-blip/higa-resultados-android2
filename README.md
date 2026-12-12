@@ -7,7 +7,7 @@ App para consultar resultados de laboratorio en la intranet del HIGA a partir de
 2. Pegar los DNI, uno por línea. Las fechas vienen por defecto: últimos dos meses.
 3. **Iniciar consultas**: la app busca cada DNI, abre cada orden, toca PDF y lee el informe.
 4. Al terminar se abre el correo con la planilla adjunta (`resultados_higa_<fecha>_<hora>.xlsx`, una por tanda)
-   y un **control por DNI**: ✔ si se leyeron todas sus órdenes del CEMA, ⚠ si falta alguna,
+   y un **control por DNI**: ✔ si se leyeron todas sus órdenes derivadas (CEMA o centro de salud), ⚠ si falta alguna,
    si la lista tenía más páginas o si la consulta se frenó.
    Cuando la planilla está completa avisa con una notificación ("Planilla completa ✔").
    Si la sesión del HIGA se vence a mitad de camino, avisa, vuelve a entrar sola y sigue.

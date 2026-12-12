@@ -105,7 +105,7 @@ class MainActivity : ComponentActivity() {
     // Planilla de esta tanda (cada tanda tiene la suya, con fecha y hora en el nombre).
     private var nombrePlanilla = ArchivoResultados.nombreNuevo()
 
-    /** Control por DNI: cuántas órdenes del CEMA tenía y cuántos informes se leyeron. */
+    /** Control por DNI: cuántas órdenes derivadas (CEMA o centro de salud) tenía y cuántos informes se leyeron. */
     private class ControlDni {
         var ordenes = -1        // -1: no se llegó a ver la lista
         var leidos = 0
@@ -570,7 +570,7 @@ class MainActivity : ComponentActivity() {
         val (detalleControl, revisar) = textoControl()
         val (titulo, resumen) = when {
             informesLeidos == 0 && faltan == 0 && revisar == 0 ->
-                "Consulta terminada" to "Se consultaron $dni y no se encontraron informes del CEMA para descargar."
+                "Consulta terminada" to "Se consultaron $dni y no se encontraron órdenes del CEMA ni de centros de salud para descargar."
             faltan == 0 && revisar == 0 ->
                 "Planilla completa ✔" to "Ya podés descargarla: $nombrePlanilla está en Descargas con " +
                     "$informesLeidos informe(s) de $dni. Se abre el mail para mandarla."
@@ -694,7 +694,7 @@ class MainActivity : ComponentActivity() {
                 totalOrdenes = respuesta.optInt("total", 1)
                 anotarOrdenes(totalOrdenes, respuesta)
                 estado.text = "DNI ${indiceActual + 1} de ${listaDni.size}: " +
-                    "abriendo orden ${ordenActual + 1} de $totalOrdenes del CEMA"
+                    "abriendo orden ${ordenActual + 1} de $totalOrdenes (CEMA / centro de salud)"
                 momentoToque = System.currentTimeMillis()
                 toquesPdf = 0
                 cambiarPaso(Paso.ESPERANDO_INFORME)
@@ -704,10 +704,10 @@ class MainActivity : ComponentActivity() {
                 anotarOrdenes(respuesta.optInt("total", totalOrdenes), respuesta)
                 terminarDni()
             }
-            // Tiene órdenes, pero ninguna derivada desde el CEMA: no se descarga nada.
+            // Tiene órdenes, pero ninguna derivada desde el CEMA o un centro de salud: no se descarga nada.
             "SIN_CEMA" -> {
-                anotarOrdenes(0, respuesta, "sin órdenes del CEMA")
-                terminarDni("sin órdenes del CEMA")
+                anotarOrdenes(0, respuesta, "sin órdenes del CEMA ni de centro de salud")
+                terminarDni("sin órdenes del CEMA ni de centro de salud")
             }
             "SIN_ORDENES" ->
                 if (intentos >= 4) {
@@ -732,7 +732,7 @@ class MainActivity : ComponentActivity() {
 
     /**
      * El control de la tanda, un renglón por DNI, y cuántos hay para revisar.
-     * ✔ leyó todas las órdenes del CEMA · ⚠ falta alguna, la lista tenía más páginas o se frenó.
+     * ✔ leyó todas las órdenes derivadas · ⚠ falta alguna, la lista tenía más páginas o se frenó.
      */
     private fun textoControl(): Pair<String, Int> {
         var revisar = 0
@@ -743,11 +743,11 @@ class MainActivity : ComponentActivity() {
                     problemas.add("no se llegó a ver la lista de órdenes")
                     if (c.leidos > 0) "${c.leidos} leída(s)" else ""
                 }
-                c.ordenes == 0 && c.leidos == 0 -> c.nota.ifEmpty { "sin órdenes del CEMA" }
-                c.leidos >= c.ordenes -> "${c.ordenes} orden(es) del CEMA, ${c.leidos} leída(s)"
+                c.ordenes == 0 && c.leidos == 0 -> c.nota.ifEmpty { "sin órdenes del CEMA ni de centro de salud" }
+                c.leidos >= c.ordenes -> "${c.ordenes} orden(es) derivada(s), ${c.leidos} leída(s)"
                 else -> {
                     problemas.add("faltan ${c.ordenes - c.leidos}")
-                    "${c.leidos} de ${c.ordenes} orden(es) del CEMA leídas"
+                    "${c.leidos} de ${c.ordenes} orden(es) derivada(s) leídas"
                 }
             }
             if (c.masPaginas) problemas.add("la lista tenía más páginas: revisar las otras")
