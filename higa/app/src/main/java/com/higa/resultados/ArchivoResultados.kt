@@ -4,14 +4,20 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
- * La planilla resultados_higa.xlsx que queda en Descargas.
+ * La planilla que queda en Descargas, con la fecha y hora de la tanda en el nombre
+ * (resultados_higa_12-12-2026_15-30.xlsx): así no se confunde con la de otra tanda.
  * Se abre con Excel, Google Sheets, LibreOffice o el visor del celular.
  */
 object ArchivoResultados {
 
-    const val NOMBRE = "resultados_higa.xlsx"
+    /** Nombre para la planilla de una tanda nueva. */
+    fun nombreNuevo(): String =
+        "resultados_higa_" + SimpleDateFormat("dd-MM-yyyy_HH-mm", Locale.US).format(Date()) + ".xlsx"
     const val TIPO = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
     /** Una fila de la planilla: el DNI del paciente y una determinación de su informe. */
@@ -48,12 +54,17 @@ object ArchivoResultados {
             }
 
     /** Guarda (o reemplaza) la planilla en Descargas. Devuelve su dirección, o null si falló. */
-    fun guardar(context: Context, filas: List<Fila>): Uri? {
+    fun guardar(context: Context, filas: List<Fila>, nombre: String): Uri? {
         val resolver = context.contentResolver
-        borrar(context)
+        // Reemplaza solo la planilla de esta tanda (las de tandas anteriores quedan hasta cerrar la app).
+        try {
+            resolver.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI, "${MediaStore.Downloads.DISPLAY_NAME} = ?", arrayOf(nombre))
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
 
         val valores = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, NOMBRE)
+            put(MediaStore.Downloads.DISPLAY_NAME, nombre)
             put(MediaStore.Downloads.MIME_TYPE, TIPO)
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
@@ -80,13 +91,13 @@ object ArchivoResultados {
         }
     }
 
-    /** Borra la planilla de Descargas (y el CSV de versiones anteriores, si quedó). */
+    /** Borra todas las planillas que dejó la app en Descargas (y el CSV de versiones anteriores). */
     fun borrar(context: Context) {
         try {
             context.contentResolver.delete(
                 MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                "${MediaStore.Downloads.DISPLAY_NAME} IN (?, ?)",
-                arrayOf(NOMBRE, "resultados_higa.csv")
+                "${MediaStore.Downloads.DISPLAY_NAME} LIKE ? OR ${MediaStore.Downloads.DISPLAY_NAME} = ?",
+                arrayOf("resultados_higa%.xlsx", "resultados_higa.csv")
             )
         } catch (e: Exception) {
             e.printStackTrace()

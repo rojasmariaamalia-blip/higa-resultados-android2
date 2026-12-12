@@ -124,11 +124,62 @@ object ScriptsWeb {
      * Toca el ícono PDF de la orden número [indice] (0 = la primera) en la lista del paciente.
      * Solo cuenta las órdenes que dicen PLANTA · DERIVACION · CEMA GRAL. PUEYRREDON:
      * las demás (ambulatorio, internación…) se saltean.
+     *
+     * Si la lista está dividida en páginas, primero intenta mostrar todas las órdenes
+     * juntas ("Mostrar Todos"). Si aun así quedan páginas, avisa con masPaginas: true
+     * para que el control por DNI lo marque y se revise a mano.
      */
     fun tocarOrden(indice: Int): String = """
         (function(i) {
             try {
                 function vis(e) { return !!(e.getClientRects().length); }
+
+                // --- Páginas: intenta mostrar todas las órdenes en una sola página ---
+                try {
+                    // Tablas DataTables (las más comunes): "mostrar todos".
+                    if (window.jQuery && jQuery.fn && jQuery.fn.dataTable) {
+                        jQuery('table').each(function() {
+                            if (jQuery.fn.dataTable.isDataTable(this)) {
+                                var tabla = jQuery(this).DataTable();
+                                if (tabla.page.len() !== -1) tabla.page.len(-1).draw(false);
+                            }
+                        });
+                    }
+                } catch (_) {}
+                // Selector "Mostrar 10 / 25 / 50 / Todos registros": elige la opción más grande.
+                Array.from(document.querySelectorAll('select')).forEach(function(s) {
+                    var cerca = (s.name || '') + ' ' + (s.id || '') + ' ' + (s.getAttribute('aria-controls') || '') + ' ' +
+                        ((s.closest('label') || s.parentElement || {}).innerText || '');
+                    if (!/length|registros|entries|por\s*p[aá]gina|mostrar|cantidad/i.test(cerca)) return;
+                    var mejor = null, mejorValor = -1;
+                    Array.from(s.options).forEach(function(o) {
+                        var v = (/todos|todas|all/i.test(o.text) || o.value === '-1') ? Infinity : parseInt(o.text, 10);
+                        if (!isNaN(v) && v > mejorValor) { mejorValor = v; mejor = o; }
+                    });
+                    if (mejor && s.value !== mejor.value) {
+                        s.value = mejor.value;
+                        s.dispatchEvent(new Event('change', {bubbles: true}));
+                    }
+                });
+
+                // ¿Quedan otras páginas? (botón "Siguiente" habilitado o "Mostrando 1 a 10 de 23")
+                function quedanPaginas() {
+                    var paginador = Array.from(document.querySelectorAll(
+                        '.pagination, .dataTables_paginate, .dt-paging, [class*="paginat"], [class*="paginac"], nav[aria-label*="ag"]'
+                    )).filter(vis);
+                    var siguiente = paginador.some(function(p) {
+                        return Array.from(p.querySelectorAll('a, button, li, span')).some(function(b) {
+                            var t = (b.innerText || '').trim();
+                            var deshabilitado = /disabled|deshabilit/i.test(b.className || '') ||
+                                /disabled/i.test((b.parentElement && b.parentElement.className) || '') || b.disabled;
+                            return vis(b) && !deshabilitado && (/^(siguiente|next|›|»|>|2)$/i.test(t));
+                        });
+                    });
+                    var info = (document.body ? document.body.innerText : '')
+                        .match(/(\d+)\s*(?:a|al|-|to)\s*(\d+)\s*(?:de|of)\s*(\d+)\s*(?:registros|entradas|entries|resultados|[oó]rdenes)/i);
+                    var faltan = info ? parseInt(info[2], 10) < parseInt(info[3], 10) : false;
+                    return siguiente || faltan;
+                }
 
                 function controles(tr) {
                     var lista = [];
@@ -170,10 +221,10 @@ object ScriptsWeb {
                         /\bCEMA\b.*\bGRAL\b\.?\s*PUEYRREDON\b/.test(t);
                 });
                 if (filas.length === 0) {
-                    return JSON.stringify({estado: 'SIN_CEMA', todas: todas});
+                    return JSON.stringify({estado: 'SIN_CEMA', todas: todas, masPaginas: quedanPaginas()});
                 }
                 if (i >= filas.length) {
-                    return JSON.stringify({estado: 'FIN', total: filas.length});
+                    return JSON.stringify({estado: 'FIN', total: filas.length, masPaginas: quedanPaginas()});
                 }
 
                 var iconos = controles(filas[i]);
@@ -186,7 +237,7 @@ object ScriptsWeb {
 
                 objetivo.scrollIntoView({block: 'center'});
                 objetivo.click();
-                return JSON.stringify({estado: 'CLIC', total: filas.length});
+                return JSON.stringify({estado: 'CLIC', total: filas.length, masPaginas: quedanPaginas()});
             } catch (e) {
                 return JSON.stringify({estado: 'ERROR', mensaje: String(e)});
             }

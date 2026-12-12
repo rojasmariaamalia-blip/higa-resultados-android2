@@ -52,7 +52,7 @@ import java.util.Locale
  *  1. Se pegan los DNI y se toca INICIAR CONSULTAS.
  *  2. Para cada DNI la app busca en la intranet del HIGA, abre cada orden,
  *     toca PDF, lee el informe y lo borra.
- *  3. Los resultados se juntan en la planilla Descargas/resultados_higa.xlsx.
+ *  3. Los resultados se juntan en la planilla Descargas/resultados_higa_<fecha_hora>.xlsx.
  *  4. Al terminar se abre el correo con la planilla adjunta.
  *  5. Al cerrar (y al abrir) la app se borra todo lo descargado.
  *
@@ -101,6 +101,19 @@ class MainActivity : ComponentActivity() {
 
     // Informes leídos en la consulta actual (para el aviso de planilla completa).
     private var informesLeidos = 0
+
+    // Planilla de esta tanda (cada tanda tiene la suya, con fecha y hora en el nombre).
+    private var nombrePlanilla = ArchivoResultados.nombreNuevo()
+
+    /** Control por DNI: cuántas órdenes del CEMA tenía y cuántos informes se leyeron. */
+    private class ControlDni {
+        var ordenes = -1        // -1: no se llegó a ver la lista
+        var leidos = 0
+        var nota = ""
+        var masPaginas = false
+    }
+    private val control = linkedMapOf<String, ControlDni>()
+    private fun controlDe(dni: String) = control.getOrPut(dni) { ControlDni() }
 
     private val principal = Handler(Looper.getMainLooper())
 
@@ -493,7 +506,15 @@ class MainActivity : ComponentActivity() {
         campoDni.setText(listaDni.joinToString("\n"))
         Avisos.pedirPermisoSiHaceFalta(this)
         listOf(Avisos.SESION, Avisos.PLANILLA, Avisos.CONSULTA_FRENADA).forEach { Avisos.quitar(this, it) }
+
+        // Tanda nueva: planilla nueva, solo con los DNI de esta tanda.
         informesLeidos = 0
+        nombrePlanilla = ArchivoResultados.nombreNuevo()
+        ultimoCsv = null
+        datos.edit().remove("resultados").remove("textos").apply()
+        control.clear()
+        listaDni.forEach { controlDe(it) }
+
         indiceActual = 0
         consultarDniActual()
     }
@@ -546,19 +567,28 @@ class MainActivity : ComponentActivity() {
     /** Avisa (en pantalla y con una notificación con sonido) que la planilla ya tiene todo lo consultado. */
     private fun avisarPlanillaCompleta(faltan: Int) {
         val dni = "${listaDni.size} DNI"
-        val (titulo, texto) = when {
-            informesLeidos == 0 && faltan == 0 ->
+        val (detalleControl, revisar) = textoControl()
+        val (titulo, resumen) = when {
+            informesLeidos == 0 && faltan == 0 && revisar == 0 ->
                 "Consulta terminada" to "Se consultaron $dni y no se encontraron informes del CEMA para descargar."
-            faltan == 0 ->
-                "Planilla completa ✔" to "Ya podés descargarla: resultados_higa.xlsx está en Descargas con " +
+            faltan == 0 && revisar == 0 ->
+                "Planilla completa ✔" to "Ya podés descargarla: $nombrePlanilla está en Descargas con " +
                     "$informesLeidos informe(s) de $dni. Se abre el mail para mandarla."
             else ->
-                "Planilla lista, con faltantes" to "resultados_higa.xlsx está en Descargas con $informesLeidos " +
-                    "informe(s) de $dni, pero $faltan no terminaron de bajar: revisalos en la intranet."
+                (if (revisar > 0) "Planilla lista: revisar $revisar DNI" else "Planilla lista, con faltantes") to "$nombrePlanilla está en Descargas con $informesLeidos " +
+                    "informe(s) de $dni." +
+                    (if (faltan > 0) " $faltan informe(s) no terminaron de bajar." else "") +
+                    " Los DNI marcados con ⚠ hay que revisarlos en la intranet."
         }
-        estado.text = "$titulo: $texto"
-        aviso(texto)
-        Avisos.mostrar(this, Avisos.PLANILLA, titulo, texto, error = faltan > 0)
+        // En la pantalla, solo los DNI para revisar (la lista completa va en el mail y en la notificación).
+        val paraRevisar = detalleControl.lines().filter { it.startsWith("⚠") }
+        estado.text = buildString {
+            append("$titulo: $resumen")
+            paraRevisar.take(5).forEach { append("\n").append(it) }
+            if (paraRevisar.size > 5) append("\n… y ${paraRevisar.size - 5} más (ver el mail)")
+        }
+        aviso(resumen)
+        Avisos.mostrar(this, Avisos.PLANILLA, titulo, "$resumen\n\n$detalleControl", error = faltan > 0 || revisar > 0)
     }
 
     private fun consultarDniActual() {
@@ -662,6 +692,7 @@ class MainActivity : ComponentActivity() {
         when (respuesta.optString("estado")) {
             "CLIC" -> {
                 totalOrdenes = respuesta.optInt("total", 1)
+                anotarOrdenes(totalOrdenes, respuesta)
                 estado.text = "DNI ${indiceActual + 1} de ${listaDni.size}: " +
                     "abriendo orden ${ordenActual + 1} de $totalOrdenes del CEMA"
                 momentoToque = System.currentTimeMillis()
@@ -669,14 +700,65 @@ class MainActivity : ComponentActivity() {
                 cambiarPaso(Paso.ESPERANDO_INFORME)
                 programarPaso(2500)
             }
-            "FIN" -> terminarDni()
+            "FIN" -> {
+                anotarOrdenes(respuesta.optInt("total", totalOrdenes), respuesta)
+                terminarDni()
+            }
             // Tiene órdenes, pero ninguna derivada desde el CEMA: no se descarga nada.
-            "SIN_CEMA" -> terminarDni("sin órdenes del CEMA")
+            "SIN_CEMA" -> {
+                anotarOrdenes(0, respuesta, "sin órdenes del CEMA")
+                terminarDni("sin órdenes del CEMA")
+            }
             "SIN_ORDENES" ->
-                if (intentos >= 4) terminarDni("sin análisis en esas fechas") else programarPaso(1500)
+                if (intentos >= 4) {
+                    anotarOrdenes(0, respuesta, "sin análisis en esas fechas")
+                    terminarDni("sin análisis en esas fechas")
+                } else {
+                    programarPaso(1500)
+                }
             else ->
                 if (intentos < 10) programarPaso(1500) else fallo("No encontré las órdenes en la lista.")
         }
+    }
+
+    private fun anotarOrdenes(total: Int, respuesta: JSONObject, nota: String = "") {
+        val dni = listaDni.getOrNull(indiceActual) ?: return
+        controlDe(dni).apply {
+            ordenes = total
+            if (nota.isNotEmpty()) this.nota = nota
+            if (respuesta.optBoolean("masPaginas")) masPaginas = true
+        }
+    }
+
+    /**
+     * El control de la tanda, un renglón por DNI, y cuántos hay para revisar.
+     * ✔ leyó todas las órdenes del CEMA · ⚠ falta alguna, la lista tenía más páginas o se frenó.
+     */
+    private fun textoControl(): Pair<String, Int> {
+        var revisar = 0
+        val renglones = control.map { (dni, c) ->
+            val problemas = mutableListOf<String>()
+            val detalle = when {
+                c.ordenes < 0 -> {
+                    problemas.add("no se llegó a ver la lista de órdenes")
+                    if (c.leidos > 0) "${c.leidos} leída(s)" else ""
+                }
+                c.ordenes == 0 && c.leidos == 0 -> c.nota.ifEmpty { "sin órdenes del CEMA" }
+                c.leidos >= c.ordenes -> "${c.ordenes} orden(es) del CEMA, ${c.leidos} leída(s)"
+                else -> {
+                    problemas.add("faltan ${c.ordenes - c.leidos}")
+                    "${c.leidos} de ${c.ordenes} orden(es) del CEMA leídas"
+                }
+            }
+            if (c.masPaginas) problemas.add("la lista tenía más páginas: revisar las otras")
+            if (c.nota.startsWith("se frenó")) problemas.add(c.nota)
+            if (problemas.isNotEmpty()) revisar++
+            val marca = if (problemas.isEmpty()) "✔" else "⚠"
+            listOf(detalle, problemas.joinToString(", "))
+                .filter { it.isNotEmpty() }
+                .joinToString(" · ", prefix = "$marca $dni: ")
+        }
+        return renglones.joinToString("\n") to revisar
     }
 
     /** 3. En "Seleccionar Pruebas a Imprimir", toca el botón PDF. */
@@ -753,6 +835,8 @@ class MainActivity : ComponentActivity() {
         temporizador.removeCallbacksAndMessages(null)
         botonSiguiente.isEnabled = true
         estado.text = "$motivo Tocá los botones a mano y después SIGUIENTE DNI."
+
+        listaDni.getOrNull(indiceActual)?.let { controlDe(it).nota = "se frenó: revisar a mano" }
 
         val dniActual = "DNI ${indiceActual + 1} de ${listaDni.size}"
         if (sesion) {
@@ -926,6 +1010,7 @@ class MainActivity : ComponentActivity() {
                         guardarTextoDelInforme(dniDelInforme, texto)
                         agregarResultados(dniDelInforme, LectorInforme.leer(texto))
                         informesLeidos++
+                        controlDe(dniDelInforme).leidos++
                         estado.text = "Informe del DNI $dniDelInforme leído."
                     }
                 }
@@ -963,7 +1048,7 @@ class MainActivity : ComponentActivity() {
         guardarCsv()
     }
 
-    /** Escribe Descargas/resultados_higa.xlsx con todo lo leído hasta ahora. */
+    /** Escribe en Descargas la planilla de la tanda con todo lo leído hasta ahora. */
     private fun guardarCsv(): Uri? {
         val guardadas = JSONArray(datos.getString("resultados", "[]"))
         if (guardadas.length() == 0) return null
@@ -984,7 +1069,7 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        ultimoCsv = ArchivoResultados.guardar(this, filas)
+        ultimoCsv = ArchivoResultados.guardar(this, filas, nombrePlanilla)
         if (ultimoCsv == null) aviso("No se pudo guardar la planilla.")
         return ultimoCsv
     }
@@ -1026,7 +1111,17 @@ class MainActivity : ComponentActivity() {
             type = ArchivoResultados.TIPO
             putExtra(Intent.EXTRA_EMAIL, arrayOf(mail))
             putExtra(Intent.EXTRA_SUBJECT, "Resultados HIGA $fecha")
-            putExtra(Intent.EXTRA_TEXT, "Resultados de laboratorio del HIGA ($fecha): ${listaDni.size} DNI consultados.")
+            val (detalleControl, revisar) = textoControl()
+            val cuerpo = buildString {
+                append("Resultados de laboratorio del HIGA ($fecha): ${listaDni.size} DNI consultados.\n")
+                append("Planilla adjunta: $nombrePlanilla\n")
+                if (control.isNotEmpty()) {
+                    append("\nControl por DNI")
+                    append(if (revisar == 0) " (todo leído ✔):\n" else " ($revisar para revisar ⚠):\n")
+                    append(detalleControl).append("\n")
+                }
+            }
+            putExtra(Intent.EXTRA_TEXT, cuerpo)
             putExtra(Intent.EXTRA_STREAM, uri)
             clipData = ClipData.newRawUri("resultados", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

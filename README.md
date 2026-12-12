@@ -6,7 +6,9 @@ App para consultar resultados de laboratorio en la intranet del HIGA a partir de
 1. **Acceso HIGA**: guardar usuario y contraseña (quedan cifrados en el celular).
 2. Pegar los DNI, uno por línea. Las fechas vienen por defecto: últimos dos meses.
 3. **Iniciar consultas**: la app busca cada DNI, abre cada orden, toca PDF y lee el informe.
-4. Al terminar se abre el correo con `resultados_higa.xlsx` adjunto.
+4. Al terminar se abre el correo con la planilla adjunta (`resultados_higa_<fecha>_<hora>.xlsx`, una por tanda)
+   y un **control por DNI**: ✔ si se leyeron todas sus órdenes del CEMA, ⚠ si falta alguna,
+   si la lista tenía más páginas o si la consulta se frenó.
    Cuando la planilla está completa avisa con una notificación ("Planilla completa ✔").
    Si la sesión del HIGA se vence a mitad de camino, avisa, vuelve a entrar sola y sigue.
 5. **Ver resultados descargados** abre la planilla.
@@ -19,7 +21,7 @@ Al abrir y al cerrar la app se borra todo lo descargado (PDF, planilla, diagnós
 |---|---|
 | `MainActivity.kt` | Pantalla, botones, consulta automática, descargas, mail y limpieza |
 | `LectorInforme.kt` | Lee el texto de cualquier informe del HIGA y saca cada determinación (nombre, resultado, unidad, referencia) |
-| `ArchivoResultados.kt` | Arma y guarda `resultados_higa.xlsx` en Descargas |
+| `ArchivoResultados.kt` | Arma y guarda la planilla de cada tanda en Descargas |
 | `PlanillaExcel.kt` | Escribe archivos de Excel (.xlsx) sin librerías extra |
 | `ScriptsWeb.kt` | Los pequeños programas que completan formularios y tocan botones en la página del HIGA |
 | `CredentialVault.kt` | Guarda usuario y contraseña cifrados |
