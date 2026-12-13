@@ -49,9 +49,15 @@ object RevisionDiaria {
         cancelar(context)
     }
 
-    /** El enlace tiene que ser el de la implementación del Apps Script (termina en /exec). */
-    fun enlaceValido(enlace: String) =
-        Regex("""^https://script\.google\.com/(a/[^/]+/)?macros/s/[\w-]+/exec/?$""").matches(enlace.trim())
+    /**
+     * Saca el enlace del Apps Script de lo que se pegó (aunque venga con texto alrededor o con ?…).
+     * Acepta cuentas comunes (script.google.com/macros/s/…/exec) y de institución
+     * (script.google.com/a/macros/dominio/s/…/exec). Devuelve null si no hay uno /exec.
+     */
+    fun limpiarEnlace(pegado: String): String? {
+        val m = Regex("""https://script\.google\.com/(?:a/macros/[^/\s]+/|macros/)s/[\w-]+/exec""").find(pegado)
+        return m?.value
+    }
 
     // ---------------------------------------------------------------------
     //  Alarma: lunes a viernes a las 8:00

@@ -1002,34 +1002,56 @@ class MainActivity : ComponentActivity() {
             .create()
 
         dialogo.setOnShowListener {
+            // Cada mensaje se ve arriba del cuadro y también como cartel, por si el teclado tapa el texto.
+            fun mensaje(texto: String) {
+                info.text = texto
+                (contenido.parent as? android.widget.ScrollView)?.smoothScrollTo(0, 0)
+                aviso(texto)
+            }
             dialogo.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val direccion = enlace.text.toString().trim()
-                val destino = mail.text.toString().trim()
-                if (!RevisionDiaria.enlaceValido(direccion)) {
-                    info.text = "El enlace no es el del Apps Script: tiene que empezar con https://script.google.com/macros/s/ y terminar en /exec."
-                    return@setOnClickListener
-                }
-                if (!Patterns.EMAIL_ADDRESS.matcher(destino).matches()) {
-                    info.text = "Revisá el mail."
-                    return@setOnClickListener
-                }
-                configuracion.edit().putString("mail_destino", destino).apply()
-                Avisos.pedirPermisoSiHaceFalta(this)
-                if (!RevisionDiaria.puedeProgramar(this) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    aviso("Permití \"Alarmas y recordatorios\" para HIGA Resultados y volvé a tocar Activar")
-                    startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
-                    return@setOnClickListener
-                }
-                info.text = "Conectando con la hoja…"
-                RevisionDiaria.vincular(this, direccion) { error ->
-                    runOnUiThread {
-                        if (error == null) {
-                            mostrarEstado()
-                            aviso("Revisión diaria activada")
-                        } else {
-                            info.text = "No se pudo activar: $error"
+                try {
+                    val pegado = enlace.text.toString()
+                    val direccion = RevisionDiaria.limpiarEnlace(pegado)
+                    val destino = mail.text.toString().trim()
+                    if (direccion == null) {
+                        mensaje(
+                            if (pegado.contains("/dev")) "Ese es el enlace de prueba (/dev). Copiá la URL de la aplicación web de Implementar → Administrar implementaciones (termina en /exec)."
+                            else if (pegado.contains("docs.google.com")) "Ese es el enlace de la hoja. Hace falta el del Apps Script: en la hoja, Extensiones → Apps Script → Implementar (termina en /exec)."
+                            else "No encuentro el enlace del Apps Script: tiene que empezar con https://script.google.com/ y terminar en /exec."
+                        )
+                        return@setOnClickListener
+                    }
+                    enlace.setText(direccion)
+                    if (!Patterns.EMAIL_ADDRESS.matcher(destino).matches()) {
+                        mensaje("Revisá el mail.")
+                        return@setOnClickListener
+                    }
+                    configuracion.edit().putString("mail_destino", destino).apply()
+                    Avisos.pedirPermisoSiHaceFalta(this)
+                    if (!RevisionDiaria.puedeProgramar(this) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        mensaje("Permití \"Alarmas y recordatorios\" para HIGA Resultados y volvé a tocar Activar.")
+                        try {
+                            startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
+                        } catch (_: Exception) {
+                            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                        }
+                        return@setOnClickListener
+                    }
+                    mensaje("Conectando con la hoja…")
+                    dialogo.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
+                    RevisionDiaria.vincular(this, direccion) { error ->
+                        runOnUiThread {
+                            dialogo.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = true
+                            if (error == null) {
+                                mostrarEstado()
+                                aviso("Revisión diaria activada ✔")
+                            } else {
+                                mensaje("No se pudo activar: $error")
+                            }
                         }
                     }
+                } catch (e: Exception) {
+                    mensaje("No se pudo activar: ${e.message}")
                 }
             }
             dialogo.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
