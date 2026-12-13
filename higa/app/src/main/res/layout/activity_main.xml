@@ -7,11 +7,25 @@
     android:padding="12dp">
 
     <!-- Usuario y contraseña de la intranet -->
-    <Button
-        android:id="@+id/accessHigaButton"
-        android:layout_width="wrap_content"
+    <LinearLayout
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Acceso HIGA" />
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/accessHigaButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Acceso HIGA" />
+
+        <!-- Lunes a viernes 8:00: revisa la hoja de pendientes -->
+        <Button
+            android:id="@+id/revisionButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:text="Revisión diaria" />
+    </LinearLayout>
 
     <!-- DNI a consultar y rango de fechas -->
     <EditText

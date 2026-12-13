@@ -25,7 +25,19 @@ Al abrir y al cerrar la app se borra todo lo descargado (PDF, planilla, diagnós
 | `PlanillaExcel.kt` | Escribe archivos de Excel (.xlsx) sin librerías extra |
 | `ScriptsWeb.kt` | Los pequeños programas que completan formularios y tocan botones en la página del HIGA |
 | `CredentialVault.kt` | Guarda usuario y contraseña cifrados |
-| `Avisos.kt` | Notificaciones: sesión vencida, consulta frenada y planilla completa |
+| `Avisos.kt` | Notificaciones: sesión vencida, consulta frenada, planilla completa y revisión diaria |
+| `RevisionDiaria.kt` | Alarma de lunes a viernes 8:00 y conexión con la hoja de pendientes |
+
+## Revisión diaria (lunes a viernes 8:00)
+La app se abre sola, pide a la hoja de Google "Resultados pendientes" (columnas `dni` y `fecha`)
+los DNI pendientes y busca cada uno desde su fecha hasta hoy. Un DNI está **completo** cuando
+todas sus órdenes derivadas (CEMA o centro de salud) están en **FIN**: solo esos se descargan.
+Al terminar, la hoja pasa los completos a la pestaña "Completos" (con la fecha), guarda la
+planilla en la carpeta de Drive "HIGA Resultados" y la manda por mail.
+Los que siguen en proceso quedan en la hoja para el día siguiente.
+
+La conexión con la hoja es un Apps Script: código e instalación en [`apps-script/`](apps-script/INSTALAR.md).
+En la app: botón **Revisión diaria** → pegar el enlace `/exec` y el mail → **Activar**.
 
 
 ## Firma de la app

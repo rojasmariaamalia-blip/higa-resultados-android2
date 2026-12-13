@@ -128,8 +128,11 @@ object ScriptsWeb {
      * Si la lista está dividida en páginas, primero intenta mostrar todas las órdenes
      * juntas ("Mostrar Todos"). Si aun así quedan páginas, avisa con masPaginas: true
      * para que el control por DNI lo marque y se revise a mano.
+     *
+     * Con [soloCompletos] (revisión diaria): si alguna orden derivada no está en FIN,
+     * o la lista tiene más páginas, no toca nada y devuelve PENDIENTE.
      */
-    fun tocarOrden(indice: Int): String = """
+    fun tocarOrden(indice: Int, soloCompletos: Boolean = false): String = """
         (function(i) {
             try {
                 function vis(e) { return !!(e.getClientRects().length); }
@@ -222,17 +225,27 @@ object ScriptsWeb {
                 // Solo las órdenes derivadas desde el CEMA o un centro de salud
                 // (sin importar mayúsculas, tildes ni saltos de línea).
                 var todas = filas.length;
-                filas = filas.filter(function(tr) {
-                    var t = (tr.innerText || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+                function normal(tr) {
+                    return (tr.innerText || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
                         .replace(/\s+/g, ' ').toUpperCase();
+                }
+                filas = filas.filter(function(tr) {
+                    var t = normal(tr);
                     return /\bPLANTA\b/.test(t) && /\bDERIVACION\b/.test(t) &&
                         (/\bCEMA\b.*\bGRAL\b\.?\s*PUEYRREDON\b/.test(t) || /\bCENTRO\s+DE\s+SALUD\b/.test(t));
                 });
                 if (filas.length === 0) {
                     return JSON.stringify({estado: 'SIN_CEMA', todas: todas, masPaginas: quedanPaginas()});
                 }
+
+                // Estado de cada orden: FIN = terminada.
+                var terminadas = filas.filter(function(tr) { return /\bFIN\b/.test(normal(tr)); }).length;
+                var hayMasPaginas = quedanPaginas();
+                if (${if (soloCompletos) "true" else "false"} && (terminadas < filas.length || hayMasPaginas)) {
+                    return JSON.stringify({estado: 'PENDIENTE', derivadas: filas.length, terminadas: terminadas, masPaginas: hayMasPaginas});
+                }
                 if (i >= filas.length) {
-                    return JSON.stringify({estado: 'FIN', total: filas.length, masPaginas: quedanPaginas()});
+                    return JSON.stringify({estado: 'FIN', total: filas.length, terminadas: terminadas, masPaginas: hayMasPaginas});
                 }
 
                 var iconos = controles(filas[i]);
@@ -245,7 +258,7 @@ object ScriptsWeb {
 
                 objetivo.scrollIntoView({block: 'center'});
                 objetivo.click();
-                return JSON.stringify({estado: 'CLIC', total: filas.length, masPaginas: quedanPaginas()});
+                return JSON.stringify({estado: 'CLIC', total: filas.length, terminadas: terminadas, masPaginas: hayMasPaginas});
             } catch (e) {
                 return JSON.stringify({estado: 'ERROR', mensaje: String(e)});
             }

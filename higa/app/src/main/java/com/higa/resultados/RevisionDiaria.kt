@@ -1,0 +1,269 @@
+package com.higa.resultados
+
+import android.app.ActivityOptions
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Revisión diaria de la hoja "Resultados pendientes": de lunes a viernes a las 8:00
+ * una alarma abre la app, que consulta los DNI pendientes, baja los que tienen todas
+ * sus órdenes terminadas (FIN) y le avisa a la hoja cuáles se completaron.
+ *
+ * La hoja se conecta con un Apps Script (carpeta apps-script del repositorio):
+ * la app guarda el enlace de ese script y la clave que le da al vincularse.
+ */
+object RevisionDiaria {
+
+    const val EXTRA = "revision_diaria"
+    const val HORA = 8
+    const val MINUTO = 0
+
+    private const val PREFERENCIAS = "revision_diaria"
+    private const val CODIGO_ALARMA = 3001
+    private const val CODIGO_PRUEBA = 3002
+
+    /** Un DNI pendiente de la hoja y desde qué fecha buscarlo. */
+    data class Pendiente(val dni: String, val desde: String)
+
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFERENCIAS, Context.MODE_PRIVATE)
+
+    fun enlace(context: Context): String = prefs(context).getString("enlace", "").orEmpty()
+    fun activa(context: Context): Boolean = prefs(context).getBoolean("activa", false)
+    private fun clave(context: Context): String = prefs(context).getString("clave", "").orEmpty()
+
+    fun desactivar(context: Context) {
+        prefs(context).edit().putBoolean("activa", false).apply()
+        cancelar(context)
+    }
+
+    /** El enlace tiene que ser el de la implementación del Apps Script (termina en /exec). */
+    fun enlaceValido(enlace: String) =
+        Regex("""^https://script\.google\.com/(a/[^/]+/)?macros/s/[\w-]+/exec/?$""").matches(enlace.trim())
+
+    // ---------------------------------------------------------------------
+    //  Alarma: lunes a viernes a las 8:00
+    // ---------------------------------------------------------------------
+
+    /** Próximo día hábil (lunes a viernes) a las 8:00, contando desde [desde]. */
+    fun proximaVez(desde: Calendar = Calendar.getInstance()): Calendar {
+        val c = (desde.clone() as Calendar).apply {
+            set(Calendar.HOUR_OF_DAY, HORA)
+            set(Calendar.MINUTE, MINUTO)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        if (!c.after(desde)) c.add(Calendar.DAY_OF_MONTH, 1)
+        while (c.get(Calendar.DAY_OF_WEEK) == Calendar.SATURDAY || c.get(Calendar.DAY_OF_WEEK) == Calendar.SUNDAY) {
+            c.add(Calendar.DAY_OF_MONTH, 1)
+        }
+        return c
+    }
+
+    fun textoProximaVez(): String {
+        val dias = arrayOf("", "domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado")
+        val c = proximaVez()
+        return dias[c.get(Calendar.DAY_OF_WEEK)] + " " + SimpleDateFormat("dd/MM 'a las' HH:mm", Locale.US).format(c.time)
+    }
+
+    /** Abre la app en modo revisión (también con el celular bloqueado). */
+    private fun intentoDeApertura(context: Context, codigo: Int): PendingIntent {
+        val abrir = Intent(context, MainActivity::class.java).apply {
+            putExtra(EXTRA, true)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val opciones = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ActivityOptions.makeBasic()
+                .setPendingIntentCreatorBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+                .toBundle()
+        } else {
+            null
+        }
+        return PendingIntent.getActivity(
+            context, codigo, abrir, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT, opciones
+        )
+    }
+
+    /** ¿Android deja programar alarmas a horario exacto? (en Android 12 puede pedir permiso). */
+    fun puedeProgramar(context: Context): Boolean {
+        val alarmas = context.getSystemService(AlarmManager::class.java) ?: return false
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmas.canScheduleExactAlarms()
+    }
+
+    /** Programa la próxima revisión (si está activa). Se llama al abrir la app, al reiniciar el celular y tras cada revisión. */
+    fun programar(context: Context) {
+        if (!activa(context) || !puedeProgramar(context)) return
+        val alarmas = context.getSystemService(AlarmManager::class.java) ?: return
+        val cuando = proximaVez().timeInMillis
+        val operacion = intentoDeApertura(context, CODIGO_ALARMA)
+        alarmas.setAlarmClock(AlarmManager.AlarmClockInfo(cuando, operacion), operacion)
+    }
+
+    /** Para probar: una revisión dentro de [minutos] minutos (no cambia la de las 8). */
+    fun programarPrueba(context: Context, minutos: Int) {
+        val alarmas = context.getSystemService(AlarmManager::class.java) ?: return
+        val cuando = System.currentTimeMillis() + minutos * 60_000L
+        val operacion = intentoDeApertura(context, CODIGO_PRUEBA)
+        alarmas.setAlarmClock(AlarmManager.AlarmClockInfo(cuando, operacion), operacion)
+    }
+
+    private fun cancelar(context: Context) {
+        context.getSystemService(AlarmManager::class.java)?.cancel(intentoDeApertura(context, CODIGO_ALARMA))
+    }
+
+    /** Al reiniciar el celular o actualizar la app, las alarmas se borran: se vuelven a programar. */
+    class AlArrancar : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+                programar(context)
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    //  Conexión con la hoja (Apps Script)
+    // ---------------------------------------------------------------------
+
+    /** Se vincula con la hoja y, si sale bien, guarda enlace y clave y activa la revisión. */
+    fun vincular(context: Context, enlace: String, alTerminar: (String?) -> Unit) = enSegundoPlano(alTerminar) {
+        val anterior = if (enlace.trim() == enlace(context)) clave(context) else ""
+        val r = pedir(enlace.trim() + "?accion=vincular" + if (anterior.isNotEmpty()) "&k=" + codificar(anterior) else "", null)
+        if (!r.optBoolean("ok")) return@enSegundoPlano r.optString("error", "No se pudo conectar con la hoja.")
+        prefs(context).edit()
+            .putString("enlace", enlace.trim())
+            .putString("clave", r.optString("clave"))
+            .putBoolean("activa", true)
+            .apply()
+        programar(context)
+        null
+    }
+
+    /** La lista de DNI pendientes de la hoja. Si un DNI está repetido, se busca desde la fecha más vieja. */
+    fun pedirPendientes(context: Context, alTerminar: (List<Pendiente>?, String?) -> Unit) {
+        Thread {
+            try {
+                val r = pedir(enlace(context) + "?accion=pendientes&k=" + codificar(clave(context)), null)
+                if (!r.optBoolean("ok")) {
+                    alTerminar(null, r.optString("error", "La hoja no respondió."))
+                    return@Thread
+                }
+                val lista = r.optJSONArray("pendientes") ?: JSONArray()
+                val formato = SimpleDateFormat("dd/MM/yyyy", Locale.US).apply { isLenient = false }
+                val porDni = linkedMapOf<String, String>()
+                for (i in 0 until lista.length()) {
+                    val o = lista.getJSONObject(i)
+                    val dni = o.optString("dni").filter(Char::isDigit)
+                    if (dni.length !in 7..8) continue
+                    val fecha = o.optString("fecha").trim()
+                    val nueva = try { formato.parse(fecha) } catch (_: Exception) { null }
+                    val actual = porDni[dni]?.let { try { formato.parse(it) } catch (_: Exception) { null } }
+                    if (dni !in porDni || (nueva != null && (actual == null || nueva.before(actual)))) {
+                        porDni[dni] = if (nueva != null) formato.format(nueva) else ""
+                    }
+                }
+                alTerminar(porDni.map { (dni, desde) -> Pendiente(dni, desde) }, null)
+            } catch (e: Exception) {
+                alTerminar(null, "Sin conexión con la hoja (${e.message}).")
+            }
+        }.start()
+    }
+
+    /**
+     * Le avisa a la hoja qué DNI se completaron (pasan a "Completos") y le manda la planilla
+     * para que la guarde en Drive y la envíe por mail.
+     */
+    fun enviarResultado(
+        context: Context,
+        completos: List<Pair<String, String>>,
+        nombreArchivo: String,
+        archivoBase64: String?,
+        mail: String,
+        asunto: String,
+        texto: String,
+        alTerminar: (JSONObject) -> Unit
+    ) {
+        Thread {
+            val respuesta = try {
+                val cuerpo = JSONObject()
+                    .put("k", clave(context))
+                    .put("completos", JSONArray().apply {
+                        completos.forEach { (dni, paciente) -> put(JSONObject().put("dni", dni).put("paciente", paciente)) }
+                    })
+                    .put("archivo", if (archivoBase64 != null) JSONObject().put("nombre", nombreArchivo).put("base64", archivoBase64) else JSONObject.NULL)
+                    .put("mail", mail)
+                    .put("asunto", asunto)
+                    .put("texto", texto)
+                pedir(enlace(context), cuerpo.toString())
+            } catch (e: Exception) {
+                JSONObject().put("ok", false).put("error", "Sin conexión con la hoja (${e.message}).")
+            }
+            alTerminar(respuesta)
+        }.start()
+    }
+
+    fun hoy(): String = SimpleDateFormat("dd/MM/yyyy", Locale.US).format(Date())
+
+    private fun codificar(texto: String) = URLEncoder.encode(texto, "UTF-8")
+
+    /**
+     * Pedido a Google Apps Script. Google contesta con una redirección a otra dirección
+     * donde está la respuesta: se sigue a mano (con GET, como hace el navegador).
+     */
+    private fun pedir(direccion: String, cuerpoJson: String?): JSONObject {
+        var url = URL(direccion)
+        var cuerpo = cuerpoJson
+        repeat(5) {
+            val conexion = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 20_000
+                readTimeout = 90_000
+                instanceFollowRedirects = false
+                if (cuerpo != null) {
+                    requestMethod = "POST"
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    outputStream.use { it.write(cuerpo!!.toByteArray(Charsets.UTF_8)) }
+                }
+            }
+            val codigo = conexion.responseCode
+            if (codigo in 300..399) {
+                val destino = conexion.getHeaderField("Location") ?: error("redirección sin destino")
+                conexion.disconnect()
+                url = URL(url, destino)
+                cuerpo = null // después de la redirección, se pide la respuesta con GET
+                return@repeat
+            }
+            val texto = (if (codigo in 200..299) conexion.inputStream else conexion.errorStream)
+                ?.bufferedReader()?.use { it.readText() }.orEmpty()
+            conexion.disconnect()
+            return try {
+                JSONObject(texto)
+            } catch (_: Exception) {
+                JSONObject().put("ok", false).put(
+                    "error",
+                    "Google no devolvió lo esperado (código $codigo). Revisá que la implementación sea " +
+                        "\"Aplicación web\" con acceso \"Cualquier usuario\"."
+                )
+            }
+        }
+        error("demasiadas redirecciones")
+    }
+
+    private fun enSegundoPlano(alTerminar: (String?) -> Unit, tarea: () -> String?) {
+        Thread {
+            val error = try { tarea() } catch (e: Exception) { "Sin conexión con la hoja (${e.message})." }
+            alTerminar(error)
+        }.start()
+    }
+}

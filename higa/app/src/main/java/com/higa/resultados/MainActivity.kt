@@ -8,11 +8,14 @@ import android.content.ClipData
 import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.provider.Settings
+import android.util.Base64
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -112,11 +115,17 @@ class MainActivity : ComponentActivity() {
         var nota = ""
         var masPaginas = false
         var paciente = ""
+        var pendiente = false   // revisión diaria: tiene órdenes que todavía no están en FIN
     }
     private val control = linkedMapOf<String, ControlDni>()
     private fun controlDe(dni: String) = control.getOrPut(dni) { ControlDni() }
 
     private val principal = Handler(Looper.getMainLooper())
+
+    // Revisión diaria (la abre la alarma de lunes a viernes a las 8)
+    private var modoRevision = false
+    private var errorRevision: String? = null
+    private val desdePorDni = mutableMapOf<String, String>()
 
     // =====================================================================
     //  PANTALLA Y BOTONES
@@ -149,6 +158,7 @@ class MainActivity : ComponentActivity() {
         completarFechasPorDefecto(soloVacias = false)
 
         findViewById<Button>(R.id.accessHigaButton).setOnClickListener { mostrarDialogoAcceso() }
+        findViewById<Button>(R.id.revisionButton).setOnClickListener { mostrarDialogoRevision() }
         findViewById<Button>(R.id.searchButton).setOnClickListener { iniciarConsultas() }
         botonSiguiente.setOnClickListener { siguienteDni() }
         botonVolver.setOnClickListener { cerrarVentanaInforme() }
@@ -173,6 +183,19 @@ class MainActivity : ComponentActivity() {
                 if (ventanaInforme.visibility == View.VISIBLE) cerrarVentanaInforme() else confirmarSalida()
             }
         })
+
+        // Deja programada la próxima revisión diaria (si está activa).
+        RevisionDiaria.programar(this)
+        if (intent?.getBooleanExtra(RevisionDiaria.EXTRA, false) == true) {
+            intent.removeExtra(RevisionDiaria.EXTRA)
+            iniciarRevisionDiaria()
+        }
+    }
+
+    /** La alarma abre la app que ya estaba abierta: llega acá. */
+    override fun onNewIntent(nuevo: Intent) {
+        super.onNewIntent(nuevo)
+        if (nuevo.getBooleanExtra(RevisionDiaria.EXTRA, false)) iniciarRevisionDiaria()
     }
 
     private fun confirmarSalida() {
@@ -426,8 +449,8 @@ class MainActivity : ComponentActivity() {
         reanudarTrasLogin = true
         reingresoEnCurso = true
         estado.text = "Se venció la sesión del HIGA: vuelvo a entrar…"
-        aviso("Se venció la sesión del HIGA. Vuelvo a entrar sola y sigo con la consulta.")
-        Avisos.mostrar(
+        if (!modoRevision) aviso("Se venció la sesión del HIGA. Vuelvo a entrar sola y sigo con la consulta.")
+        if (!modoRevision) Avisos.mostrar(
             this, Avisos.SESION, "Se venció la sesión del HIGA",
             "Estoy volviendo a entrar con el usuario guardado. La consulta sigue sola desde el DNI " +
                 "${indiceActual + 1} de ${listaDni.size}."
@@ -506,17 +529,22 @@ class MainActivity : ComponentActivity() {
         // Muestra los DNI ordenados, uno por línea.
         campoDni.setText(listaDni.joinToString("\n"))
         Avisos.pedirPermisoSiHaceFalta(this)
-        listOf(Avisos.SESION, Avisos.PLANILLA, Avisos.CONSULTA_FRENADA).forEach { Avisos.quitar(this, it) }
+        if (modoRevision) salirDeModoRevision()
+        desdePorDni.clear()
+        empezarTanda()
+    }
 
-        // Tanda nueva: planilla nueva, solo con los DNI de esta tanda.
+    /** Tanda nueva: planilla nueva, solo con los DNI de esta tanda. */
+    private fun empezarTanda() {
+        listOf(Avisos.SESION, Avisos.PLANILLA, Avisos.CONSULTA_FRENADA, Avisos.REVISION).forEach { Avisos.quitar(this, it) }
         informesLeidos = 0
         nombrePlanilla = ArchivoResultados.nombreNuevo()
         ultimoCsv = null
         datos.edit().remove("resultados").remove("textos").apply()
         control.clear()
         listaDni.forEach { controlDe(it) }
-
         indiceActual = 0
+        loginsSeguidos = 0
         consultarDniActual()
     }
 
@@ -548,21 +576,25 @@ class MainActivity : ComponentActivity() {
                 if (segundos < 2) {
                     principal.postDelayed({ esperarInformesYMandarMail(t, segundos + 1) }, 1000)
                 } else {
-                    avisarPlanillaCompleta(faltan = 0)
-                    mantenerPantallaPrendida(false)
-                    enviarPorMail()
+                    terminarTanda(faltan = 0)
                 }
             }
             segundos < 180 -> {
                 estado.text = "Terminando de leer ${informesPendientes.size} informe(s) antes de mandar el mail…"
                 principal.postDelayed({ esperarInformesYMandarMail(t, segundos + 1) }, 1000)
             }
-            else -> {
-                avisarPlanillaCompleta(faltan = informesPendientes.size)
-                mantenerPantallaPrendida(false)
-                enviarPorMail()
-            }
+            else -> terminarTanda(faltan = informesPendientes.size)
         }
+    }
+
+    private fun terminarTanda(faltan: Int) {
+        if (modoRevision) {
+            terminarRevision(faltan)
+            return
+        }
+        avisarPlanillaCompleta(faltan)
+        mantenerPantallaPrendida(false)
+        enviarPorMail()
     }
 
     /** Avisa (en pantalla y con una notificación con sonido) que la planilla ya tiene todo lo consultado. */
@@ -612,11 +644,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun buscarDniActual() {
-        val script = ScriptsWeb.buscarDni(
-            documento = listaDni[indiceActual],
-            desde = fechaCompleta(campoDesde.text.toString()).orEmpty(),
-            hasta = fechaCompleta(campoHasta.text.toString()).orEmpty()
-        )
+        val dni = listaDni[indiceActual]
+        val script = if (modoRevision) {
+            // Revisión diaria: desde la fecha que dice la hoja para ese DNI, hasta hoy.
+            ScriptsWeb.buscarDni(documento = dni, desde = desdePorDni[dni].orEmpty(), hasta = RevisionDiaria.hoy())
+        } else {
+            ScriptsWeb.buscarDni(
+                documento = dni,
+                desde = fechaCompleta(campoDesde.text.toString()).orEmpty(),
+                hasta = fechaCompleta(campoHasta.text.toString()).orEmpty()
+            )
+        }
         // Guarda la dirección de la lista antes de buscar, para notar cuando cambia.
         leerDireccionLista { antes ->
             direccionAntesDeBuscar = antes
@@ -688,7 +726,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** 2. Toca el ícono PDF de la orden que sigue. */
-    private fun tocarOrden() = web.evaluateJavascript(ScriptsWeb.tocarOrden(ordenActual)) { r ->
+    private fun tocarOrden() = web.evaluateJavascript(ScriptsWeb.tocarOrden(ordenActual, soloCompletos = modoRevision)) { r ->
         val respuesta = respuestaJs(r)
         when (respuesta.optString("estado")) {
             "CLIC" -> {
@@ -704,6 +742,17 @@ class MainActivity : ComponentActivity() {
             "FIN" -> {
                 anotarOrdenes(respuesta.optInt("total", totalOrdenes), respuesta)
                 terminarDni()
+            }
+            // Revisión diaria: alguna orden derivada todavía no está en FIN. No se baja nada;
+            // el DNI sigue en la hoja y se vuelve a revisar mañana.
+            "PENDIENTE" -> {
+                val derivadas = respuesta.optInt("derivadas")
+                val terminadas = respuesta.optInt("terminadas")
+                val nota = if (respuesta.optBoolean("masPaginas") && terminadas >= derivadas) "la lista tiene más páginas"
+                    else "en proceso: $terminadas de $derivadas orden(es) en FIN"
+                anotarOrdenes(derivadas, respuesta, nota)
+                listaDni.getOrNull(indiceActual)?.let { controlDe(it).pendiente = true }
+                terminarDni(nota)
             }
             // Tiene órdenes, pero ninguna derivada desde el CEMA o un centro de salud: no se descarga nada.
             "SIN_CEMA" -> {
@@ -744,6 +793,7 @@ class MainActivity : ComponentActivity() {
                     problemas.add("no se llegó a ver la lista de órdenes")
                     if (c.leidos > 0) "${c.leidos} leída(s)" else ""
                 }
+                c.pendiente -> c.nota
                 c.ordenes == 0 && c.leidos == 0 -> c.nota.ifEmpty { "sin órdenes del CEMA ni de centro de salud" }
                 c.leidos >= c.ordenes -> "${c.ordenes} orden(es) derivada(s), ${c.leidos} leída(s)"
                 else -> {
@@ -754,13 +804,22 @@ class MainActivity : ComponentActivity() {
             if (c.masPaginas) problemas.add("la lista tenía más páginas: revisar las otras")
             if (c.nota.startsWith("se frenó")) problemas.add(c.nota)
             if (problemas.isNotEmpty()) revisar++
-            val marca = if (problemas.isEmpty()) "✔" else "⚠"
+            val marca = when {
+                problemas.isNotEmpty() -> "⚠"
+                // En la revisión diaria, ⏳ = sigue en la hoja (en proceso o todavía sin órdenes derivadas).
+                c.pendiente || (modoRevision && !completo(c)) -> "⏳"
+                else -> "✔"
+            }
             listOf(detalle, problemas.joinToString(", "))
                 .filter { it.isNotEmpty() }
                 .joinToString(" · ", prefix = "$marca $dni" + (if (c.paciente.isNotEmpty()) " ${c.paciente}" else "") + ": ")
         }
         return renglones.joinToString("\n") to revisar
     }
+
+    /** Revisión diaria: todas sus órdenes derivadas en FIN y todos los informes leídos. */
+    private fun completo(c: ControlDni) =
+        c.ordenes > 0 && !c.pendiente && !c.masPaginas && c.leidos >= c.ordenes && !c.nota.startsWith("se frenó")
 
     /** 3. En "Seleccionar Pruebas a Imprimir", toca el botón PDF. */
     private fun tocarPdf() {
@@ -828,6 +887,10 @@ class MainActivity : ComponentActivity() {
 
     /** Si algo falla: avisa, deja seguir a mano y guarda un diagnóstico en Descargas. */
     private fun fallo(motivo: String, sesion: Boolean = false) {
+        if (modoRevision) {
+            falloEnRevision(motivo, sesion)
+            return
+        }
         consultaActiva = false
         reanudarTrasLogin = false
         loginsSeguidos = 0
@@ -871,6 +934,249 @@ class MainActivity : ComponentActivity() {
         JSONObject(textoJs(resultado))
     } catch (_: Exception) {
         JSONObject()
+    }
+
+    // =====================================================================
+    //  REVISIÓN DIARIA (lunes a viernes 8:00, con la hoja "Resultados pendientes")
+    //  La alarma abre la app; la app pide a la hoja los DNI pendientes, baja solo
+    //  los que tienen todas sus órdenes derivadas en FIN y le devuelve a la hoja
+    //  cuáles se completaron, con la planilla (la hoja la guarda en Drive y la manda por mail).
+    // =====================================================================
+
+    private fun mostrarDialogoRevision() {
+        val margen = (24 * resources.displayMetrics.density).toInt()
+        val info = TextView(this).apply { setPadding(0, 0, 0, margen / 2) }
+        fun mostrarEstado() {
+            info.text = if (RevisionDiaria.activa(this)) {
+                "Activa ✔ Próxima revisión: ${RevisionDiaria.textoProximaVez()}.\n" +
+                    "De lunes a viernes a las 8 la app se abre sola, revisa los DNI de la hoja y manda la planilla por mail."
+            } else {
+                "Desactivada. Pegá el enlace del Apps Script de la hoja (termina en /exec) y el mail, y tocá Activar."
+            }
+        }
+        mostrarEstado()
+        val enlace = EditText(this).apply {
+            hint = "https://script.google.com/macros/s/…/exec"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setText(RevisionDiaria.enlace(this@MainActivity))
+        }
+        val mail = EditText(this).apply {
+            hint = "Mail donde llega la planilla"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            setText(configuracion.getString("mail_destino", ""))
+        }
+        val permiso = Button(this).apply {
+            text = "Permitir que se abra sola"
+            visibility = if (Settings.canDrawOverlays(this@MainActivity)) View.GONE else View.VISIBLE
+            setOnClickListener {
+                aviso("Buscá HIGA Resultados y activá \"Mostrar sobre otras apps\"")
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            }
+        }
+        val probar = Button(this).apply {
+            text = "Probar en 2 minutos"
+            setOnClickListener {
+                if (!RevisionDiaria.activa(this@MainActivity)) {
+                    aviso("Primero tocá Activar")
+                } else {
+                    RevisionDiaria.programarPrueba(this@MainActivity, 2)
+                    aviso("Listo: bloqueá el celular. En 2 minutos la app se abre sola y hace la revisión.")
+                }
+            }
+        }
+        val contenido = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(margen, margen / 2, margen, 0)
+            addView(info)
+            addView(enlace)
+            addView(mail)
+            addView(permiso)
+            addView(probar)
+        }
+        val dialogo = AlertDialog.Builder(this)
+            .setTitle("Revisión diaria")
+            .setView(android.widget.ScrollView(this).apply { addView(contenido) })
+            .setPositiveButton("Activar", null)
+            .setNeutralButton("Desactivar", null)
+            .setNegativeButton("Cerrar", null)
+            .create()
+
+        dialogo.setOnShowListener {
+            dialogo.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val direccion = enlace.text.toString().trim()
+                val destino = mail.text.toString().trim()
+                if (!RevisionDiaria.enlaceValido(direccion)) {
+                    info.text = "El enlace no es el del Apps Script: tiene que empezar con https://script.google.com/macros/s/ y terminar en /exec."
+                    return@setOnClickListener
+                }
+                if (!Patterns.EMAIL_ADDRESS.matcher(destino).matches()) {
+                    info.text = "Revisá el mail."
+                    return@setOnClickListener
+                }
+                configuracion.edit().putString("mail_destino", destino).apply()
+                Avisos.pedirPermisoSiHaceFalta(this)
+                if (!RevisionDiaria.puedeProgramar(this) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    aviso("Permití \"Alarmas y recordatorios\" para HIGA Resultados y volvé a tocar Activar")
+                    startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
+                    return@setOnClickListener
+                }
+                info.text = "Conectando con la hoja…"
+                RevisionDiaria.vincular(this, direccion) { error ->
+                    runOnUiThread {
+                        if (error == null) {
+                            mostrarEstado()
+                            aviso("Revisión diaria activada")
+                        } else {
+                            info.text = "No se pudo activar: $error"
+                        }
+                    }
+                }
+            }
+            dialogo.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                RevisionDiaria.desactivar(this)
+                mostrarEstado()
+            }
+        }
+        dialogo.show()
+    }
+
+    /** La abre la alarma: pide los pendientes a la hoja y arranca la consulta sola. */
+    private fun iniciarRevisionDiaria() {
+        if (!RevisionDiaria.activa(this)) return
+        RevisionDiaria.programar(this) // la de mañana (o el lunes)
+        if (consultaActiva || modoRevision) {
+            if (!modoRevision) {
+                Avisos.mostrar(
+                    this, Avisos.REVISION, "Revisión diaria salteada",
+                    "A las 8 había una consulta en curso, así que hoy no se revisó la hoja.", error = true
+                )
+            }
+            return
+        }
+        modoRevision = true
+        errorRevision = null
+        setShowWhenLocked(true)
+        setTurnScreenOn(true)
+        mantenerPantallaPrendida(true)
+        cerrarVentanaInforme()
+        estado.text = "Revisión diaria: leyendo la hoja de pendientes…"
+
+        RevisionDiaria.pedirPendientes(this) { lista, error ->
+            runOnUiThread {
+                if (!modoRevision || consultaActiva) return@runOnUiThread
+                when {
+                    lista == null -> {
+                        Avisos.mostrar(this, Avisos.REVISION, "La revisión diaria no pudo leer la hoja", error.orEmpty(), error = true)
+                        estado.text = "Revisión diaria: no pude leer la hoja. $error"
+                        salirDeModoRevision()
+                    }
+                    lista.isEmpty() -> {
+                        Avisos.mostrar(this, Avisos.REVISION, "Revisión diaria", "No hay DNI pendientes en la hoja.")
+                        estado.text = "Revisión diaria: no hay DNI pendientes en la hoja."
+                        salirDeModoRevision()
+                    }
+                    else -> {
+                        // Sin fecha en la hoja: desde hace dos meses.
+                        val dosMeses = SimpleDateFormat("dd/MM/yyyy", Locale.US)
+                            .format(Calendar.getInstance().apply { add(Calendar.MONTH, -2) }.time)
+                        desdePorDni.clear()
+                        lista.forEach { desdePorDni[it.dni] = it.desde.ifEmpty { dosMeses } }
+                        listaDni = lista.map { it.dni }
+                        campoDni.setText(listaDni.joinToString("\n"))
+                        estado.text = "Revisión diaria: ${listaDni.size} DNI pendientes en la hoja."
+                        empezarTanda()
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Si algo falla en la revisión, no se queda esperando a que alguien toque botones:
+     * anota el DNI para revisar a mano y sigue con el próximo. Si se cayó la sesión
+     * y no pudo volver a entrar, termina y avisa con lo que tenga.
+     */
+    private fun falloEnRevision(motivo: String, sesion: Boolean) {
+        listaDni.getOrNull(indiceActual)?.let { controlDe(it).nota = "se frenó: revisar a mano" }
+        temporizador.removeCallbacksAndMessages(null)
+        cerrarVentanaInforme()
+        web.evaluateJavascript(ScriptsWeb.DIAGNOSTICO) { r ->
+            guardarDiagnostico("Revisión diaria. Paso fallido: $motivo\nURL: ${web.url}\n" + textoJs(r))
+        }
+        if (!sesion && consultaActiva) {
+            terminarDni("se frenó: $motivo")
+            return
+        }
+        errorRevision = motivo
+        consultaActiva = false
+        reanudarTrasLogin = false
+        loginsSeguidos = 0
+        paso = Paso.NADA
+        turno++
+        estado.text = "Revisión diaria frenada: $motivo"
+        esperarInformesYMandarMail(turno)
+    }
+
+    /** Le manda a la hoja los DNI completos y la planilla; la hoja los pasa a "Completos" y manda el mail. */
+    private fun terminarRevision(faltan: Int) {
+        val completos = control.filter { completo(it.value) }.map { it.key to it.value.paciente }
+        val siguen = control.size - completos.size
+        val (detalle, revisar) = textoControl()
+        val fecha = RevisionDiaria.hoy()
+
+        val uri = if (informesLeidos > 0) ultimoCsv ?: guardarCsv() else null
+        val base64 = uri?.let {
+            try {
+                contentResolver.openInputStream(it)?.use { entrada -> Base64.encodeToString(entrada.readBytes(), Base64.NO_WRAP) }
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val asunto = "Revisión diaria HIGA $fecha: ${completos.size} completo(s), $siguen pendiente(s)"
+        val texto = buildString {
+            append("Revisión automática de la hoja \"Resultados pendientes\" ($fecha): ${control.size} DNI revisados.\n")
+            errorRevision?.let { append("\n⚠ La revisión se frenó antes de terminar: $it\n") }
+            if (completos.isEmpty()) {
+                append("\nHoy no se completó ningún DNI.\n")
+            } else {
+                append("\nCompletos (pasan a la pestaña \"Completos\" de la hoja):\n")
+                completos.forEach { (dni, paciente) -> append("✔ $dni").append(if (paciente.isNotEmpty()) " $paciente" else "").append("\n") }
+            }
+            if (base64 != null) append("\nPlanilla adjunta: $nombrePlanilla\n")
+            if (faltan > 0) append("$faltan informe(s) no terminaron de bajar.\n")
+            append("\nControl por DNI:\n$detalle\n")
+            append("\n✔ completo · ⏳ sigue pendiente en la hoja · ⚠ revisar a mano en la intranet\n")
+        }
+
+        estado.text = "Revisión diaria: enviando a la hoja…"
+        val mail = configuracion.getString("mail_destino", "").orEmpty()
+        RevisionDiaria.enviarResultado(this, completos, nombrePlanilla, base64, mail, asunto, texto) { r ->
+            runOnUiThread {
+                val ok = r.optBoolean("ok")
+                val (titulo, resumen) = if (ok) {
+                    "Revisión diaria: ${completos.size} completo(s)" to
+                        "${r.optInt("movidos")} DNI pasaron a \"Completos\" en la hoja; $siguen siguen pendientes." +
+                        (if (r.optBoolean("mail")) " La planilla llegó por mail a $mail." else "") +
+                        (if (revisar > 0) " Hay $revisar DNI para revisar a mano (⚠)." else "")
+                } else {
+                    "La revisión diaria no pudo avisar a la hoja" to
+                        "${r.optString("error")} La hoja no se cambió." +
+                        (if (uri != null) " La planilla quedó en Descargas: $nombrePlanilla." else "")
+                }
+                estado.text = "$titulo. $resumen"
+                Avisos.mostrar(this, Avisos.REVISION, titulo, "$resumen\n\n$detalle", error = !ok || revisar > 0 || errorRevision != null)
+                salirDeModoRevision()
+            }
+        }
+    }
+
+    private fun salirDeModoRevision() {
+        modoRevision = false
+        errorRevision = null
+        consultaActiva = false
+        setShowWhenLocked(false)
+        setTurnScreenOn(false)
+        mantenerPantallaPrendida(false)
     }
 
     // =====================================================================

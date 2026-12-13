@@ -25,6 +25,7 @@ object Avisos {
     const val SESION = 1
     const val PLANILLA = 2
     const val CONSULTA_FRENADA = 3
+    const val REVISION = 4
 
     /** En Android 13 o más hay que pedir permiso para mostrar notificaciones. Se pide una sola vez. */
     fun pedirPermisoSiHaceFalta(activity: Activity) {
