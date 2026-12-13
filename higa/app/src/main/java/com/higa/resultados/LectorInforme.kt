@@ -85,14 +85,17 @@ object LectorInforme {
     // ---------------------------------------------------------------------
 
     // Rótulos con los que el informe puede presentar al paciente.
+    // En los informes del HIGA el renglón empieza con "Nombre" sin dos puntos:
+    // "Nombre  PÉREZ  ANA MARÍA   Sexo F   Identificación DNI-20111111 ...".
     private val rotuloPaciente = Regex(
-        """(?:Paciente|Apellidos?\s*(?:y|,)\s*Nombres?|Nombres?\s*(?:y|,)\s*Apellidos?|Nombre)\s*:\s*""",
+        """^\s*(?:Paciente|Apellidos?\s*(?:y|,)\s*Nombres?|Nombres?\s*(?:y|,)\s*Apellidos?|Nombres?)\s*:?\s+|""" +
+            """(?:Paciente|Apellidos?\s*(?:y|,)\s*Nombres?|Nombres?\s*(?:y|,)\s*Apellidos?|Nombre)\s*:\s*""",
         RegexOption.IGNORE_CASE
     )
 
     // Otros datos que suelen venir en el mismo renglón, después del nombre.
     private val siguienteDato = Regex(
-        """\s(?:DNI|D\.\s?N\.\s?I|Documento|Doc\.|Tipo\s+Doc|H\.?\s?C\.?\b|Historia|Edad|Sexo|Fecha|F\.\s?Nac|Nac\.|Nro|N[°º]|Protocolo|Orden|Servicio|M[ée]dico|Solicitante|Obra\s+Social|Cobertura|Procedencia|Origen)\b""",
+        """\s(?:DNI|D\.\s?N\.\s?I|Documento|Doc\.|Tipo\s+Doc|H\.?\s?C\.?\b|Historia|Edad|Sexo|Identificaci[oó]n|Fecha|F\.\s?Nac|Nac\.|Nro|N[°º]|Protocolo|Orden|Servicio|M[ée]dico|Solicitante|Obra\s+Social|Cobertura|Procedencia|Origen)\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -103,10 +106,12 @@ object LectorInforme {
     fun leerPaciente(texto: String): String {
         for (linea in texto.replace('\u00A0', ' ').lines()) {
             val rotulo = rotuloPaciente.find(linea) ?: continue
-            var nombre = linea.substring(rotulo.range.last + 1)
-            // Corta donde empieza el dato siguiente (DNI, edad, fecha…) o un hueco grande entre columnas.
+            // (Con un espacio adelante, para cortar también si el nombre está vacío: "Nombre Sexo F".)
+            var nombre = " " + linea.substring(rotulo.range.last + 1)
+            // Corta donde empieza el dato siguiente (sexo, DNI, edad, fecha…) o en una tabulación.
             siguienteDato.find(nombre)?.let { nombre = nombre.substring(0, it.range.first) }
-            nombre = nombre.split(Regex("""\s{3,}|\t""")).first()
+            nombre = nombre.trimStart(' ')
+            nombre = nombre.split('\t').first()
                 .replace(Regex("""\s+"""), " ")
                 .trim().trim(',', ';', '-', ':').trim()
             // Un nombre tiene letras y no tiene números (si tiene, no es el nombre).
