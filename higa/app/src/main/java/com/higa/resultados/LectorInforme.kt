@@ -81,6 +81,41 @@ object LectorInforme {
     }
 
     // ---------------------------------------------------------------------
+    //  Paciente (apellido y nombre)
+    // ---------------------------------------------------------------------
+
+    // Rótulos con los que el informe puede presentar al paciente.
+    private val rotuloPaciente = Regex(
+        """(?:Paciente|Apellidos?\s*(?:y|,)\s*Nombres?|Nombres?\s*(?:y|,)\s*Apellidos?|Nombre)\s*:\s*""",
+        RegexOption.IGNORE_CASE
+    )
+
+    // Otros datos que suelen venir en el mismo renglón, después del nombre.
+    private val siguienteDato = Regex(
+        """\s(?:DNI|D\.\s?N\.\s?I|Documento|Doc\.|Tipo\s+Doc|H\.?\s?C\.?\b|Historia|Edad|Sexo|Fecha|F\.\s?Nac|Nac\.|Nro|N[°º]|Protocolo|Orden|Servicio|M[ée]dico|Solicitante|Obra\s+Social|Cobertura|Procedencia|Origen)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Apellido y nombre del paciente, tal como figura en el encabezado del informe
+     * ("Paciente: PÉREZ, JUAN CARLOS   DNI: ..."). Devuelve "" si no lo encuentra.
+     */
+    fun leerPaciente(texto: String): String {
+        for (linea in texto.replace('\u00A0', ' ').lines()) {
+            val rotulo = rotuloPaciente.find(linea) ?: continue
+            var nombre = linea.substring(rotulo.range.last + 1)
+            // Corta donde empieza el dato siguiente (DNI, edad, fecha…) o un hueco grande entre columnas.
+            siguienteDato.find(nombre)?.let { nombre = nombre.substring(0, it.range.first) }
+            nombre = nombre.split(Regex("""\s{3,}|\t""")).first()
+                .replace(Regex("""\s+"""), " ")
+                .trim().trim(',', ';', '-', ':').trim()
+            // Un nombre tiene letras y no tiene números (si tiene, no es el nombre).
+            if (nombre.length >= 3 && nombre.any { it.isLetter() } && nombre.none { it.isDigit() }) return nombre
+        }
+        return ""
+    }
+
+    // ---------------------------------------------------------------------
     //  Fecha de ingreso
     // ---------------------------------------------------------------------
 

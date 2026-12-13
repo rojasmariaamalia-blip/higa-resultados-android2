@@ -20,29 +20,32 @@ object ArchivoResultados {
         "resultados_higa_" + SimpleDateFormat("dd-MM-yyyy_HH-mm", Locale.US).format(Date()) + ".xlsx"
     const val TIPO = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
-    /** Una fila de la planilla: el DNI del paciente y una determinación de su informe. */
-    data class Fila(val dni: String, val determinacion: LectorInforme.Determinacion)
+    /** Una fila de la planilla: DNI y nombre del paciente, y una determinación de su informe. */
+    data class Fila(val dni: String, val paciente: String, val determinacion: LectorInforme.Determinacion)
 
     private val encabezados = listOf(
-        "DNI", "Fecha de ingreso", "Análisis", "Determinación",
+        "DNI", "Apellido y nombre", "Fecha de ingreso", "Análisis", "Determinación",
         "Resultado", "Unidad", "Intervalo de referencia", "Interpretación"
     )
 
     // Ancho de cada columna (en caracteres aproximados).
-    private val anchos = listOf(11, 17, 30, 34, 16, 11, 24, 50)
+    private val anchos = listOf(11, 30, 17, 30, 34, 16, 11, 24, 50)
 
     /**
      * Columnas que van siempre como texto, para que la planilla no las cambie:
-     * DNI, fecha ("16/06/2026 09:34") y resultado ("1:160" no es una hora, "11.0" no es 11).
+     * DNI, nombre, fecha ("16/06/2026 09:34") y resultado ("1:160" no es una hora, "11.0" no es 11).
      */
-    private val columnasTexto = setOf(0, 1, 4)
+    private val columnasTexto = setOf(0, 1, 2, 5)
 
     /** Las filas de la planilla, ordenadas por DNI y fecha. */
-    fun armarFilas(filas: List<Fila>): List<List<String>> =
-        filas.sortedWith(compareBy({ it.dni }, { it.determinacion.fechaIngreso }, { it.determinacion.analisis }))
-            .map { (dni, d) ->
+    fun armarFilas(filas: List<Fila>): List<List<String>> {
+        // Si en algún informe no se encontró el nombre, usa el de otro informe del mismo DNI.
+        val nombrePorDni = filas.filter { it.paciente.isNotBlank() }.associate { it.dni to it.paciente }
+        return filas.sortedWith(compareBy({ it.dni }, { it.determinacion.fechaIngreso }, { it.determinacion.analisis }))
+            .map { (dni, paciente, d) ->
                 listOf(
                     dni,
+                    paciente.ifBlank { nombrePorDni[dni] ?: "SIN DATO" },
                     d.fechaIngreso.ifEmpty { "SIN DATO" },
                     d.analisis,
                     d.determinacion,
@@ -52,6 +55,7 @@ object ArchivoResultados {
                     d.interpretacion
                 ).map { it.replace("\r", " ").replace("\n", " ").trim() }
             }
+    }
 
     /** Guarda (o reemplaza) la planilla en Descargas. Devuelve su dirección, o null si falló. */
     fun guardar(context: Context, filas: List<Fila>, nombre: String): Uri? {

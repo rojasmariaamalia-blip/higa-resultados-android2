@@ -11,8 +11,8 @@ android {
         applicationId = "com.higa.resultados"
         minSdk = 29 // Android 10: hace falta para guardar en Descargas sin permisos extra
         targetSdk = 35
-        versionCode = 8
-        versionName = "2.6"
+        versionCode = 9
+        versionName = "2.7"
     }
 
     // Clave fija para firmar la app: así cada versión nueva se instala encima de la

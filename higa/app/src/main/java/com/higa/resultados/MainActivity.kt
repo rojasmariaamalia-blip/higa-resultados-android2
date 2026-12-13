@@ -111,6 +111,7 @@ class MainActivity : ComponentActivity() {
         var leidos = 0
         var nota = ""
         var masPaginas = false
+        var paciente = ""
     }
     private val control = linkedMapOf<String, ControlDni>()
     private fun controlDe(dni: String) = control.getOrPut(dni) { ControlDni() }
@@ -756,7 +757,7 @@ class MainActivity : ComponentActivity() {
             val marca = if (problemas.isEmpty()) "✔" else "⚠"
             listOf(detalle, problemas.joinToString(", "))
                 .filter { it.isNotEmpty() }
-                .joinToString(" · ", prefix = "$marca $dni: ")
+                .joinToString(" · ", prefix = "$marca $dni" + (if (c.paciente.isNotEmpty()) " ${c.paciente}" else "") + ": ")
         }
         return renglones.joinToString("\n") to revisar
     }
@@ -1008,7 +1009,9 @@ class MainActivity : ComponentActivity() {
                     yaSeLeyo(dniDelInforme, texto) -> Unit
                     else -> {
                         guardarTextoDelInforme(dniDelInforme, texto)
-                        agregarResultados(dniDelInforme, LectorInforme.leer(texto))
+                        val paciente = LectorInforme.leerPaciente(texto)
+                        agregarResultados(dniDelInforme, paciente, LectorInforme.leer(texto))
+                        if (paciente.isNotEmpty()) controlDe(dniDelInforme).paciente = paciente
                         informesLeidos++
                         controlDe(dniDelInforme).leidos++
                         estado.text = "Informe del DNI $dniDelInforme leído."
@@ -1029,12 +1032,13 @@ class MainActivity : ComponentActivity() {
     // =====================================================================
 
     /** Suma las determinaciones de un informe y vuelve a escribir la planilla. */
-    private fun agregarResultados(dni: String, nuevas: List<LectorInforme.Determinacion>) {
+    private fun agregarResultados(dni: String, paciente: String, nuevas: List<LectorInforme.Determinacion>) {
         val guardadas = JSONArray(datos.getString("resultados", "[]"))
         for (d in nuevas) {
             guardadas.put(
                 JSONObject()
                     .put("dni", dni)
+                    .put("paciente", paciente)
                     .put("fechaIngreso", d.fechaIngreso)
                     .put("analisis", d.analisis)
                     .put("determinacion", d.determinacion)
@@ -1057,6 +1061,7 @@ class MainActivity : ComponentActivity() {
             val o = guardadas.getJSONObject(i)
             ArchivoResultados.Fila(
                 dni = o.optString("dni"),
+                paciente = o.optString("paciente"),
                 determinacion = LectorInforme.Determinacion(
                     fechaIngreso = o.optString("fechaIngreso"),
                     analisis = o.optString("analisis"),

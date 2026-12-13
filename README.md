@@ -20,7 +20,7 @@ Al abrir y al cerrar la app se borra todo lo descargado (PDF, planilla, diagnós
 | Archivo | Qué hace |
 |---|---|
 | `MainActivity.kt` | Pantalla, botones, consulta automática, descargas, mail y limpieza |
-| `LectorInforme.kt` | Lee el texto de cualquier informe del HIGA y saca cada determinación (nombre, resultado, unidad, referencia) |
+| `LectorInforme.kt` | Lee el texto de cualquier informe del HIGA: apellido y nombre del paciente, y cada determinación (nombre, resultado, unidad, referencia) |
 | `ArchivoResultados.kt` | Arma y guarda la planilla de cada tanda en Descargas |
 | `PlanillaExcel.kt` | Escribe archivos de Excel (.xlsx) sin librerías extra |
 | `ScriptsWeb.kt` | Los pequeños programas que completan formularios y tocan botones en la página del HIGA |
