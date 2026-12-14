@@ -31,7 +31,7 @@ Al abrir y al cerrar la app se borra todo lo descargado (PDF, planilla, diagnós
 ## Revisión diaria (lunes a viernes 8:00)
 La app se abre sola, pide a la hoja de Google "Resultados pendientes" (columnas `dni` y `fecha`)
 los DNI pendientes y busca cada uno desde su fecha hasta hoy. Un DNI está **completo** cuando
-todas sus órdenes derivadas (CEMA o centro de salud) están en **FIN**: solo esos se descargan.
+todas sus órdenes derivadas (CEMA o centro de salud) están en **FIN**, **VALIDADO** o **LIBERADO**: solo esos se descargan.
 Al terminar, la hoja pasa los completos a la pestaña "Completos" (con la fecha), guarda la
 planilla en la carpeta de Drive "HIGA Resultados" y la manda por mail.
 Los que siguen en proceso quedan en la hoja para el día siguiente.

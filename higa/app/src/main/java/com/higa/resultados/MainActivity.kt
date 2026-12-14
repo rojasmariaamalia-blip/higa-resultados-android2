@@ -749,7 +749,7 @@ class MainActivity : ComponentActivity() {
                 val derivadas = respuesta.optInt("derivadas")
                 val terminadas = respuesta.optInt("terminadas")
                 val nota = if (respuesta.optBoolean("masPaginas") && terminadas >= derivadas) "la lista tiene más páginas"
-                    else "en proceso: $terminadas de $derivadas orden(es) en FIN"
+                    else "en proceso: $terminadas de $derivadas orden(es) terminada(s)"
                 anotarOrdenes(derivadas, respuesta, nota)
                 listaDni.getOrNull(indiceActual)?.let { controlDe(it).pendiente = true }
                 terminarDni(nota)
@@ -817,7 +817,7 @@ class MainActivity : ComponentActivity() {
         return renglones.joinToString("\n") to revisar
     }
 
-    /** Revisión diaria: todas sus órdenes derivadas en FIN y todos los informes leídos. */
+    /** Revisión diaria: todas sus órdenes derivadas en FIN, VALIDADO o LIBERADO y todos los informes leídos. */
     private fun completo(c: ControlDni) =
         c.ordenes > 0 && !c.pendiente && !c.masPaginas && c.leidos >= c.ordenes && !c.nota.startsWith("se frenó")
 

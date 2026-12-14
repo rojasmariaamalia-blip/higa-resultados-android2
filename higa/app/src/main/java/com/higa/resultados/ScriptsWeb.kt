@@ -129,7 +129,7 @@ object ScriptsWeb {
      * juntas ("Mostrar Todos"). Si aun así quedan páginas, avisa con masPaginas: true
      * para que el control por DNI lo marque y se revise a mano.
      *
-     * Con [soloCompletos] (revisión diaria): si alguna orden derivada no está en FIN,
+     * Con [soloCompletos] (revisión diaria): si alguna orden derivada no está en FIN, VALIDADO o LIBERADO,
      * o la lista tiene más páginas, no toca nada y devuelve PENDIENTE.
      */
     fun tocarOrden(indice: Int, soloCompletos: Boolean = false): String = """
@@ -238,8 +238,14 @@ object ScriptsWeb {
                     return JSON.stringify({estado: 'SIN_CEMA', todas: todas, masPaginas: quedanPaginas()});
                 }
 
-                // Estado de cada orden: FIN = terminada.
-                var terminadas = filas.filter(function(tr) { return /\bFIN\b/.test(normal(tr)); }).length;
+                // Estado de cada orden: FIN, VALIDADO o LIBERADO = terminada
+                // (no cuenta si dice PARCIAL, NO VALIDADO o NO LIBERADO).
+                function terminada(tr) {
+                    var t = normal(tr);
+                    if (/\bPARCIAL\b|\bNO\s+(VALIDAD[OA]|LIBERAD[OA])\b|\bSIN\s+(VALIDAR|LIBERAR)\b/.test(t)) return false;
+                    return /\b(FIN|VALIDAD[OA]|LIBERAD[OA])\b/.test(t);
+                }
+                var terminadas = filas.filter(terminada).length;
                 var hayMasPaginas = quedanPaginas();
                 if (${if (soloCompletos) "true" else "false"} && (terminadas < filas.length || hayMasPaginas)) {
                     return JSON.stringify({estado: 'PENDIENTE', derivadas: filas.length, terminadas: terminadas, masPaginas: hayMasPaginas});
