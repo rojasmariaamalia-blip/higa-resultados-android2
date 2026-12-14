@@ -258,14 +258,29 @@ object RevisionDiaria {
             return try {
                 JSONObject(texto)
             } catch (_: Exception) {
-                JSONObject().put("ok", false).put(
-                    "error",
-                    "Google no devolvió lo esperado (código $codigo). Revisá que la implementación sea " +
-                        "\"Aplicación web\" con acceso \"Cualquier usuario\"."
-                )
+                JSONObject().put("ok", false).put("error", explicarPaginaDeGoogle(texto, url.host.orEmpty()))
             }
         }
         error("demasiadas redirecciones")
+    }
+
+    /** Google contestó con una página en vez de la respuesta del script: dice qué pasó, con lo que dice la página. */
+    private fun explicarPaginaDeGoogle(html: String, servidor: String): String {
+        val titulo = Regex("""<title>(.*?)</title>""", RegexOption.DOT_MATCHES_ALL).find(html)?.groupValues?.get(1).orEmpty()
+        val visible = html
+            .replace(Regex("""<(script|style)[^>]*>.*?</\1>""", RegexOption.DOT_MATCHES_ALL), " ")
+            .let { android.text.Html.fromHtml(it, android.text.Html.FROM_HTML_MODE_LEGACY).toString() }
+            .replace(Regex("""\s+"""), " ").trim()
+        val dice = (if (visible.isNotEmpty()) visible else titulo).take(160)
+        val consejo = when {
+            servidor.contains("accounts.google") || dice.contains("Iniciar sesión", true) || dice.contains("Sign in", true) ->
+                "Google pide iniciar sesión: en Implementar → Administrar implementaciones → ✏, \"Ejecutar como\" tiene que ser \"Yo\" y el acceso \"Cualquier usuario\"."
+            dice.contains("doGet") ->
+                "La implementación no tiene el código nuevo: en Apps Script guardá (💾) y después Implementar → Administrar implementaciones → ✏ → Versión: Nueva versión → Implementar."
+            else ->
+                "Revisá que esté guardado el código y que la implementación sea \"Aplicación web\", ejecutar como \"Yo\", acceso \"Cualquier usuario\"."
+        }
+        return "Google no devolvió la respuesta del script. $consejo" + if (dice.isNotEmpty()) " Google dice: «$dice»" else ""
     }
 
     private fun enSegundoPlano(alTerminar: (String?) -> Unit, tarea: () -> String?) {
