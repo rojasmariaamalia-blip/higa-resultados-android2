@@ -956,7 +956,7 @@ class MainActivity : ComponentActivity() {
         }
         mostrarEstado()
         val enlace = EditText(this).apply {
-            hint = "https://script.google.com/macros/s/…/exec"
+            hint = "Pegá acá el enlace del Apps Script"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setText(RevisionDiaria.enlace(this@MainActivity))
         }
@@ -1014,10 +1014,16 @@ class MainActivity : ComponentActivity() {
                     val direccion = RevisionDiaria.limpiarEnlace(pegado)
                     val destino = mail.text.toString().trim()
                     if (direccion == null) {
+                        val muestra = pegado.trim().take(70)
                         mensaje(
-                            if (pegado.contains("/dev")) "Ese es el enlace de prueba (/dev). Copiá la URL de la aplicación web de Implementar → Administrar implementaciones (termina en /exec)."
-                            else if (pegado.contains("docs.google.com")) "Ese es el enlace de la hoja. Hace falta el del Apps Script: en la hoja, Extensiones → Apps Script → Implementar (termina en /exec)."
-                            else "No encuentro el enlace del Apps Script: tiene que empezar con https://script.google.com/ y terminar en /exec."
+                            when {
+                                pegado.isBlank() -> "Falta pegar el enlace del Apps Script (el gris que se ve es solo un ejemplo)."
+                                pegado.contains("/dev") -> "Ese es el enlace de prueba (/dev). Copiá la URL de la aplicación web de Implementar → Administrar implementaciones (termina en /exec)."
+                                pegado.contains("docs.google.com") -> "Ese es el enlace de la hoja. Hace falta el del Apps Script: en la hoja, Extensiones → Apps Script → Implementar (termina en /exec)."
+                                pegado.contains("googleusercontent") -> "Ese enlace es el que aparece después de abrir el script en el navegador. Copiá el de Implementar → Administrar implementaciones → URL de la aplicación web (termina en /exec)."
+                                pegado.contains("/projects/") || pegado.contains("/edit") -> "Ese es el enlace del editor del Apps Script. Hace falta el de Implementar → Administrar implementaciones → URL de la aplicación web (termina en /exec)."
+                                else -> "No encuentro el enlace del Apps Script (tiene que terminar en /exec). Pegaste: $muestra"
+                            }
                         )
                         return@setOnClickListener
                     }

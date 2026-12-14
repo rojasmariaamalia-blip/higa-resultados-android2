@@ -55,8 +55,10 @@ object RevisionDiaria {
      * (script.google.com/a/macros/dominio/s/…/exec). Devuelve null si no hay uno /exec.
      */
     fun limpiarEnlace(pegado: String): String? {
-        val m = Regex("""https://script\.google\.com/(?:a/macros/[^/\s]+/|macros/)s/[\w-]+/exec""").find(pegado)
-        return m?.value
+        Regex("""https://script\.google\.com/(?:a/macros/[^/\s]+/|macros/)s/[\w-]+/exec""").find(pegado)?.let { return it.value }
+        // También sirve el "ID de implementación" solo (empieza con AKfy…).
+        if (!pegado.contains("/dev")) Regex("""\bAKfy[\w-]{20,}""").find(pegado)?.let { return "https://script.google.com/macros/s/${it.value}/exec" }
+        return null
     }
 
     // ---------------------------------------------------------------------
