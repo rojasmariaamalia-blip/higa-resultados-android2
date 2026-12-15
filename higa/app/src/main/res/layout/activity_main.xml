@@ -18,7 +18,7 @@
             android:layout_height="wrap_content"
             android:text="Acceso HIGA" />
 
-        <!-- Lunes a viernes 8:00: revisa la hoja de pendientes -->
+        <!-- Lunes a viernes 6:00: revisa la hoja de pendientes -->
         <Button
             android:id="@+id/revisionButton"
             android:layout_width="wrap_content"

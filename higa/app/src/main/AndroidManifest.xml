@@ -3,7 +3,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Android 13 o más: avisos de sesión vencida y planilla completa. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Revisión diaria (lunes a viernes 8:00): alarma a horario exacto y reprogramarla al reiniciar. -->
+    <!-- Revisión diaria (lunes a viernes 6:00): alarma a horario exacto y reprogramarla al reiniciar. -->
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission
         android:name="android.permission.SCHEDULE_EXACT_ALARM"

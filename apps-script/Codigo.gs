@@ -1,7 +1,7 @@
 /**
  * HIGA Resultados — conexión entre la hoja "Resultados pendientes" y la app.
  *
- * Qué hace (lo usa la app en la revisión diaria de lunes a viernes a las 8):
+ * Qué hace (lo usa la app en la revisión diaria de lunes a viernes a las 6):
  *  - Le pasa a la app los DNI pendientes de la pestaña "Hoja 1" (columnas dni y fecha).
  *  - Pasa a la pestaña "Completos" los DNI que ya tienen todos sus resultados,
  *    con el apellido y nombre y la fecha en que se completaron.

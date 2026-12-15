@@ -26,9 +26,9 @@ Al abrir y al cerrar la app se borra todo lo descargado (PDF, planilla, diagnós
 | `ScriptsWeb.kt` | Los pequeños programas que completan formularios y tocan botones en la página del HIGA |
 | `CredentialVault.kt` | Guarda usuario y contraseña cifrados |
 | `Avisos.kt` | Notificaciones: sesión vencida, consulta frenada, planilla completa y revisión diaria |
-| `RevisionDiaria.kt` | Alarma de lunes a viernes 8:00 y conexión con la hoja de pendientes |
+| `RevisionDiaria.kt` | Alarma de lunes a viernes 6:00 y conexión con la hoja de pendientes |
 
-## Revisión diaria (lunes a viernes 8:00)
+## Revisión diaria (lunes a viernes 6:00)
 La app se abre sola, pide a la hoja de Google "Resultados pendientes" (columnas `dni` y `fecha`)
 los DNI pendientes y busca cada uno desde su fecha hasta hoy. Un DNI está **completo** cuando
 todas sus órdenes derivadas (CEMA o centro de salud) están en **FIN**, **VALIDADO** o **LIBERADO**: solo esos se descargan.

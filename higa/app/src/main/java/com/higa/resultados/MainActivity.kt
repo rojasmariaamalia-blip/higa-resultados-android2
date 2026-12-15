@@ -122,7 +122,7 @@ class MainActivity : ComponentActivity() {
 
     private val principal = Handler(Looper.getMainLooper())
 
-    // Revisión diaria (la abre la alarma de lunes a viernes a las 8)
+    // Revisión diaria (la abre la alarma de lunes a viernes a las 6)
     private var modoRevision = false
     private var errorRevision: String? = null
     private val desdePorDni = mutableMapOf<String, String>()
@@ -937,7 +937,7 @@ class MainActivity : ComponentActivity() {
     }
 
     // =====================================================================
-    //  REVISIÓN DIARIA (lunes a viernes 8:00, con la hoja "Resultados pendientes")
+    //  REVISIÓN DIARIA (lunes a viernes 6:00, con la hoja "Resultados pendientes")
     //  La alarma abre la app; la app pide a la hoja los DNI pendientes, baja solo
     //  los que tienen todas sus órdenes derivadas en FIN y le devuelve a la hoja
     //  cuáles se completaron, con la planilla (la hoja la guarda en Drive y la manda por mail).
@@ -949,7 +949,7 @@ class MainActivity : ComponentActivity() {
         fun mostrarEstado() {
             info.text = if (RevisionDiaria.activa(this)) {
                 "Activa ✔ Próxima revisión: ${RevisionDiaria.textoProximaVez()}.\n" +
-                    "De lunes a viernes a las 8 la app se abre sola, revisa los DNI de la hoja y manda la planilla por mail."
+                    "De lunes a viernes a las 6 la app se abre sola, revisa los DNI de la hoja y manda la planilla por mail."
             } else {
                 "Desactivada. Pegá el enlace del Apps Script de la hoja (termina en /exec) y el mail, y tocá Activar."
             }
@@ -1076,7 +1076,7 @@ class MainActivity : ComponentActivity() {
             if (!modoRevision) {
                 Avisos.mostrar(
                     this, Avisos.REVISION, "Revisión diaria salteada",
-                    "A las 8 había una consulta en curso, así que hoy no se revisó la hoja.", error = true
+                    "A las 6 había una consulta en curso, así que hoy no se revisó la hoja.", error = true
                 )
             }
             return

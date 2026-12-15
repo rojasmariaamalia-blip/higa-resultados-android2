@@ -18,7 +18,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Revisión diaria de la hoja "Resultados pendientes": de lunes a viernes a las 8:00
+ * Revisión diaria de la hoja "Resultados pendientes": de lunes a viernes a las 6:00
  * una alarma abre la app, que consulta los DNI pendientes, baja los que tienen todas
  * sus órdenes terminadas (FIN) y le avisa a la hoja cuáles se completaron.
  *
@@ -28,7 +28,7 @@ import java.util.Locale
 object RevisionDiaria {
 
     const val EXTRA = "revision_diaria"
-    const val HORA = 8
+    const val HORA = 6
     const val MINUTO = 0
 
     private const val PREFERENCIAS = "revision_diaria"
@@ -62,10 +62,10 @@ object RevisionDiaria {
     }
 
     // ---------------------------------------------------------------------
-    //  Alarma: lunes a viernes a las 8:00
+    //  Alarma: lunes a viernes a las 6:00
     // ---------------------------------------------------------------------
 
-    /** Próximo día hábil (lunes a viernes) a las 8:00, contando desde [desde]. */
+    /** Próximo día hábil (lunes a viernes) a las 6:00, contando desde [desde]. */
     fun proximaVez(desde: Calendar = Calendar.getInstance()): Calendar {
         val c = (desde.clone() as Calendar).apply {
             set(Calendar.HOUR_OF_DAY, HORA)
@@ -119,7 +119,7 @@ object RevisionDiaria {
         alarmas.setAlarmClock(AlarmManager.AlarmClockInfo(cuando, operacion), operacion)
     }
 
-    /** Para probar: una revisión dentro de [minutos] minutos (no cambia la de las 8). */
+    /** Para probar: una revisión dentro de [minutos] minutos (no cambia la de las 6). */
     fun programarPrueba(context: Context, minutos: Int) {
         val alarmas = context.getSystemService(AlarmManager::class.java) ?: return
         val cuando = System.currentTimeMillis() + minutos * 60_000L
