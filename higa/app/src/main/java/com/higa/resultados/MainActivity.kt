@@ -606,7 +606,7 @@ class MainActivity : ComponentActivity() {
                 "Consulta terminada" to "Se consultaron $dni y no se encontraron órdenes del CEMA ni de centros de salud para descargar."
             faltan == 0 && revisar == 0 ->
                 "Planilla completa ✔" to "Ya podés descargarla: $nombrePlanilla está en Descargas con " +
-                    "$informesLeidos informe(s) de $dni. Se abre el mail para mandarla."
+                    "$informesLeidos informe(s) de $dni. Ahora sale el mail."
             else ->
                 (if (revisar > 0) "Planilla lista: revisar $revisar DNI" else "Planilla lista, con faltantes") to "$nombrePlanilla está en Descargas con $informesLeidos " +
                     "informe(s) de $dni." +
@@ -1431,7 +1431,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Abre el correo con la planilla adjunta, listo para tocar Enviar. */
+    /**
+     * Manda la planilla por mail. Si la app está vinculada con la hoja (Revisión diaria),
+     * el mail sale solo a través del Apps Script, como en la revisión de las 6.
+     * Si no está vinculada o falla la conexión, abre el correo listo para tocar Enviar.
+     */
     private fun enviarPorMail() {
         val uri = ultimoCsv ?: guardarCsv()
         if (uri == null) {
@@ -1445,6 +1449,57 @@ class MainActivity : ComponentActivity() {
             return
         }
 
+        if (RevisionDiaria.vinculada(this)) {
+            enviarPorMailSolo(uri, mail)
+            return
+        }
+        abrirCorreo(uri, mail)
+    }
+
+    /** Envía el mail sin tocar nada, con el Apps Script de la hoja (sale desde la cuenta de Google de la hoja). */
+    private fun enviarPorMailSolo(uri: Uri, mail: String) {
+        val base64 = try {
+            contentResolver.openInputStream(uri)?.use { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
+        } catch (_: Exception) {
+            null
+        }
+        if (base64 == null) {
+            abrirCorreo(uri, mail)
+            return
+        }
+        val (asunto, cuerpo) = textoMailConsulta()
+        estado.text = "Enviando el mail a $mail…"
+        RevisionDiaria.enviarResultado(this, emptyList(), nombrePlanilla, base64, mail, asunto, cuerpo) { r ->
+            runOnUiThread {
+                if (r.optBoolean("ok") && r.optBoolean("mail")) {
+                    estado.text = "Mail enviado a $mail ✔ (planilla $nombrePlanilla)"
+                    aviso("Mail enviado a $mail ✔")
+                } else {
+                    estado.text = "No pude mandar el mail solo (${r.optString("error")}). Se abre el correo para enviarlo a mano."
+                    abrirCorreo(uri, mail)
+                }
+            }
+        }
+    }
+
+    /** Asunto y texto del mail de una consulta hecha a mano. */
+    private fun textoMailConsulta(): Pair<String, String> {
+        val fecha = SimpleDateFormat("dd/MM/yyyy", Locale.US).format(Date())
+        val (detalleControl, revisar) = textoControl()
+        val cuerpo = buildString {
+            append("Resultados de laboratorio del HIGA ($fecha): ${listaDni.size} DNI consultados.\n")
+            append("Planilla adjunta: $nombrePlanilla\n")
+            if (control.isNotEmpty()) {
+                append("\nControl por DNI")
+                append(if (revisar == 0) " (todo leído ✔):\n" else " ($revisar para revisar ⚠):\n")
+                append(detalleControl).append("\n")
+            }
+        }
+        return "Resultados HIGA $fecha" to cuerpo
+    }
+
+    /** Abre el correo con la planilla adjunta, listo para tocar Enviar. */
+    private fun abrirCorreo(uri: Uri, mail: String) {
         val fecha = SimpleDateFormat("dd/MM/yyyy", Locale.US).format(Date())
         val mensaje = Intent(Intent.ACTION_SEND).apply {
             type = ArchivoResultados.TIPO

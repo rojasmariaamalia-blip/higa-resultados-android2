@@ -44,6 +44,9 @@ object RevisionDiaria {
     fun activa(context: Context): Boolean = prefs(context).getBoolean("activa", false)
     private fun clave(context: Context): String = prefs(context).getString("clave", "").orEmpty()
 
+    /** Hay enlace del Apps Script y clave: se puede mandar el mail sin abrir el correo. */
+    fun vinculada(context: Context): Boolean = enlace(context).isNotEmpty() && clave(context).isNotEmpty()
+
     fun desactivar(context: Context) {
         prefs(context).edit().putBoolean("activa", false).apply()
         cancelar(context)
