@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "HIGA Resultados",
+  "version": "1.0",
+  "description": "Consulta resultados de laboratorio en la intranet del HIGA para una lista de DNI, lee los informes y arma la planilla de Excel.",
+  "action": { "default_title": "HIGA Resultados" },
+  "background": { "service_worker": "background.js" },
+  "icons": { "16": "lib/icono16.png", "32": "lib/icono32.png", "48": "lib/icono48.png", "128": "lib/icono128.png" },
+  "permissions": ["tabs", "scripting", "downloads", "storage", "power", "notifications", "webRequest"],
+  "host_permissions": ["http://*/*", "https://*/*"]
+}
