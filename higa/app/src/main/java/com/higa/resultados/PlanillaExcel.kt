@@ -14,14 +14,18 @@ import java.util.zip.ZipOutputStream
  */
 object PlanillaExcel {
 
-    /** Columnas que siempre van como texto (por ejemplo DNI o fechas). */
+    /**
+     * [columnasTexto]: columnas que siempre van como texto (por ejemplo DNI o fechas).
+     * [filasTitulo]: filas (índices de [filas]) que van en negrita, como títulos de grupo.
+     */
     fun escribir(
         salida: OutputStream,
         nombreHoja: String,
         encabezados: List<String>,
         filas: List<List<String>>,
         columnasTexto: Set<Int> = emptySet(),
-        anchos: List<Int> = emptyList()
+        anchos: List<Int> = emptyList(),
+        filasTitulo: Set<Int> = emptySet()
     ) {
         ZipOutputStream(salida).use { zip ->
             fun archivo(nombre: String, contenido: String) {
@@ -96,7 +100,7 @@ object PlanillaExcel {
             }
 
             fila(1, encabezados, 1)
-            filas.forEachIndexed { i, valores -> fila(i + 2, valores, 0) }
+            filas.forEachIndexed { i, valores -> fila(i + 2, valores, if (i in filasTitulo) 1 else 0) }
 
             hoja.append("</sheetData></worksheet>")
             archivo("xl/worksheets/sheet1.xml", hoja.toString())

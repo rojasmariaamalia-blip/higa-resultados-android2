@@ -116,6 +116,7 @@ class MainActivity : ComponentActivity() {
         var masPaginas = false
         var paciente = ""
         var pendiente = false   // revisión diaria: tiene órdenes que todavía no están en FIN
+        var sinTerminar = false // consulta a mano: alguna orden derivada todavía no está en FIN, VALIDADO o LIBERADO
     }
     private val control = linkedMapOf<String, ControlDni>()
     private fun controlDe(dni: String) = control.getOrPut(dni) { ControlDni() }
@@ -777,6 +778,7 @@ class MainActivity : ComponentActivity() {
             ordenes = total
             if (nota.isNotEmpty()) this.nota = nota
             if (respuesta.optBoolean("masPaginas")) masPaginas = true
+            if (respuesta.has("terminadas") && respuesta.optInt("terminadas") < total) sinTerminar = true
         }
     }
 
@@ -802,15 +804,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
             if (c.masPaginas) problemas.add("la lista tenía más páginas: revisar las otras")
+            val enProceso = if (c.sinTerminar && !c.pendiente) "alguna orden todavía en proceso" else ""
             if (c.nota.startsWith("se frenó")) problemas.add(c.nota)
             if (problemas.isNotEmpty()) revisar++
             val marca = when {
                 problemas.isNotEmpty() -> "⚠"
                 // En la revisión diaria, ⏳ = sigue en la hoja (en proceso o todavía sin órdenes derivadas).
-                c.pendiente || (modoRevision && !completo(c)) -> "⏳"
+                c.pendiente || c.sinTerminar || (modoRevision && !completo(c)) -> "⏳"
                 else -> "✔"
             }
-            listOf(detalle, problemas.joinToString(", "))
+            listOf(detalle, enProceso, problemas.joinToString(", "))
                 .filter { it.isNotEmpty() }
                 .joinToString(" · ", prefix = "$marca $dni" + (if (c.paciente.isNotEmpty()) " ${c.paciente}" else "") + ": ")
         }
@@ -819,7 +822,8 @@ class MainActivity : ComponentActivity() {
 
     /** Revisión diaria: todas sus órdenes derivadas en FIN, VALIDADO o LIBERADO y todos los informes leídos. */
     private fun completo(c: ControlDni) =
-        c.ordenes > 0 && !c.pendiente && !c.masPaginas && c.leidos >= c.ordenes && !c.nota.startsWith("se frenó")
+        c.ordenes > 0 && !c.pendiente && !c.sinTerminar && !c.masPaginas && c.leidos >= c.ordenes &&
+            !c.nota.startsWith("se frenó")
 
     /** 3. En "Seleccionar Pruebas a Imprimir", toca el botón PDF. */
     private fun tocarPdf() {
@@ -1408,7 +1412,7 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        ultimoCsv = ArchivoResultados.guardar(this, filas, nombrePlanilla)
+        ultimoCsv = ArchivoResultados.guardar(this, filas, nombrePlanilla, listaDni)
         if (ultimoCsv == null) aviso("No se pudo guardar la planilla.")
         return ultimoCsv
     }
@@ -1468,12 +1472,17 @@ class MainActivity : ComponentActivity() {
             return
         }
         val (asunto, cuerpo) = textoMailConsulta()
+        // Los DNI con todo terminado y leído también salen de la hoja de pendientes (pasan a "Completos"),
+        // igual que en la revisión de las 6. Los que no están en la hoja no cambian nada.
+        val completos = control.filter { completo(it.value) }.map { it.key to it.value.paciente }
         estado.text = "Enviando el mail a $mail…"
-        RevisionDiaria.enviarResultado(this, emptyList(), nombrePlanilla, base64, mail, asunto, cuerpo) { r ->
+        RevisionDiaria.enviarResultado(this, completos, nombrePlanilla, base64, mail, asunto, cuerpo) { r ->
             runOnUiThread {
                 if (r.optBoolean("ok") && r.optBoolean("mail")) {
-                    estado.text = "Mail enviado a $mail ✔ (planilla $nombrePlanilla)"
-                    aviso("Mail enviado a $mail ✔")
+                    val movidos = r.optInt("movidos")
+                    val hoja = if (movidos > 0) " · $movidos DNI pasaron a \"Completos\" en la hoja" else ""
+                    estado.text = "Mail enviado a $mail ✔ (planilla $nombrePlanilla)$hoja"
+                    aviso("Mail enviado a $mail ✔$hoja")
                 } else {
                     estado.text = "No pude mandar el mail solo (${r.optString("error")}). Se abre el correo para enviarlo a mano."
                     abrirCorreo(uri, mail)

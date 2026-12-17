@@ -37,28 +37,65 @@ object ArchivoResultados {
      */
     private val columnasTexto = setOf(0, 1, 2, 5)
 
-    /** Las filas de la planilla, ordenadas por DNI y fecha. */
-    fun armarFilas(filas: List<Fila>): List<List<String>> {
+    /** Las filas de la planilla y cuáles son títulos de día (van en negrita). */
+    class Armado(val filas: List<List<String>>, val titulos: Set<Int>)
+
+    /** "16/06/2026 09:34" → 20260616, para ordenar los días. Sin fecha: al final. */
+    private fun claveDia(fecha: String): Int {
+        val m = Regex("""(\d{1,2})/(\d{1,2})/(\d{2,4})""").find(fecha) ?: return Int.MAX_VALUE
+        val (d, mes, a) = m.destructured
+        val anio = a.toInt().let { if (it < 100) 2000 + it else it }
+        return anio * 10000 + mes.toInt() * 100 + d.toInt()
+    }
+
+    private fun diaDe(fecha: String): String =
+        Regex("""\d{1,2}/\d{1,2}/\d{2,4}""").find(fecha)?.value ?: "SIN DATO"
+
+    /**
+     * Las filas de la planilla, separadas por día de ingreso (del más viejo al más nuevo)
+     * y, dentro de cada día, con los DNI en el mismo orden que la lista (la hoja de pendientes
+     * o lo que se pegó). Las determinaciones de cada informe quedan en el orden del informe.
+     * Antes de cada día va un renglón en negrita "Ingreso dd/mm/aaaa".
+     */
+    fun armarFilas(filas: List<Fila>, ordenDni: List<String> = emptyList()): Armado {
         // Si en algún informe no se encontró el nombre, usa el de otro informe del mismo DNI.
         val nombrePorDni = filas.filter { it.paciente.isNotBlank() }.associate { it.dni to it.paciente }
-        return filas.sortedWith(compareBy({ it.dni }, { it.determinacion.fechaIngreso }, { it.determinacion.analisis }))
-            .map { (dni, paciente, d) ->
-                listOf(
-                    dni,
-                    paciente.ifBlank { nombrePorDni[dni] ?: "SIN DATO" },
-                    d.fechaIngreso.ifEmpty { "SIN DATO" },
-                    d.analisis,
-                    d.determinacion,
-                    d.resultado,
-                    d.unidad,
-                    d.referencia,
-                    d.interpretacion
-                ).map { it.replace("\r", " ").replace("\n", " ").trim() }
+        val posicion = ordenDni.withIndex().associate { it.value to it.index }
+        val ordenadas = filas.sortedWith(compareBy(
+            { claveDia(it.determinacion.fechaIngreso) },
+            { posicion[it.dni] ?: Int.MAX_VALUE },
+            { it.dni },
+            { it.determinacion.fechaIngreso }
+        ))
+
+        val salida = mutableListOf<List<String>>()
+        val titulos = mutableSetOf<Int>()
+        var diaAnterior: String? = null
+        for ((dni, paciente, d) in ordenadas) {
+            val dia = diaDe(d.fechaIngreso)
+            if (dia != diaAnterior) {
+                if (diaAnterior != null) salida.add(emptyList())
+                titulos.add(salida.size)
+                salida.add(listOf(if (dia == "SIN DATO") "Ingreso: sin fecha" else "Ingreso $dia"))
+                diaAnterior = dia
             }
+            salida.add(listOf(
+                dni,
+                paciente.ifBlank { nombrePorDni[dni] ?: "SIN DATO" },
+                d.fechaIngreso.ifEmpty { "SIN DATO" },
+                d.analisis,
+                d.determinacion,
+                d.resultado,
+                d.unidad,
+                d.referencia,
+                d.interpretacion
+            ).map { it.replace("\r", " ").replace("\n", " ").trim() })
+        }
+        return Armado(salida, titulos)
     }
 
     /** Guarda (o reemplaza) la planilla en Descargas. Devuelve su dirección, o null si falló. */
-    fun guardar(context: Context, filas: List<Fila>, nombre: String): Uri? {
+    fun guardar(context: Context, filas: List<Fila>, nombre: String, ordenDni: List<String> = emptyList()): Uri? {
         val resolver = context.contentResolver
         // Reemplaza solo la planilla de esta tanda (las de tandas anteriores quedan hasta cerrar la app).
         try {
@@ -75,12 +112,14 @@ object ArchivoResultados {
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, valores) ?: return null
 
         return try {
+            val armado = armarFilas(filas, ordenDni)
             resolver.openOutputStream(uri)?.use { salida ->
                 PlanillaExcel.escribir(
                     salida,
                     nombreHoja = "Resultados HIGA",
                     encabezados = encabezados,
-                    filas = armarFilas(filas),
+                    filas = armado.filas,
+                    filasTitulo = armado.titulos,
                     columnasTexto = columnasTexto,
                     anchos = anchos
                 )
