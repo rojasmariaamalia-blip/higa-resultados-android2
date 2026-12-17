@@ -134,13 +134,36 @@ object ArchivoResultados {
         }
     }
 
-    /** Borra todas las planillas que dejó la app en Descargas (y el CSV de versiones anteriores). */
-    fun borrar(context: Context) {
+    /** La planilla más nueva que dejó la app en Descargas, o null si no hay. */
+    fun ultima(context: Context): Uri? = try {
+        context.contentResolver.query(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            arrayOf(MediaStore.Downloads._ID),
+            "${MediaStore.Downloads.DISPLAY_NAME} LIKE ?",
+            arrayOf("resultados_higa%.xlsx"),
+            "${MediaStore.Downloads.DATE_ADDED} DESC"
+        )?.use { c ->
+            if (c.moveToFirst()) android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0)) else null
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    /** Días que se guardan las planillas en Descargas. Después se borran solas (tienen datos de pacientes). */
+    const val DIAS_GUARDADA = 30
+
+    /**
+     * Borra las planillas de la app con más de [DIAS_GUARDADA] días (y el CSV de versiones anteriores).
+     * Las más nuevas quedan en Descargas aunque se cierre la app.
+     */
+    fun borrarViejas(context: Context) {
+        val limite = System.currentTimeMillis() / 1000 - DIAS_GUARDADA * 24L * 60 * 60
         try {
             context.contentResolver.delete(
                 MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                "${MediaStore.Downloads.DISPLAY_NAME} LIKE ? OR ${MediaStore.Downloads.DISPLAY_NAME} = ?",
-                arrayOf("resultados_higa%.xlsx", "resultados_higa.csv")
+                "(${MediaStore.Downloads.DISPLAY_NAME} LIKE ? AND ${MediaStore.Downloads.DATE_ADDED} < ?) OR " +
+                    "${MediaStore.Downloads.DISPLAY_NAME} = ?",
+                arrayOf("resultados_higa%.xlsx", limite.toString(), "resultados_higa.csv")
             )
         } catch (e: Exception) {
             e.printStackTrace()

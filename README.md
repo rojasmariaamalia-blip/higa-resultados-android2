@@ -14,7 +14,8 @@ App para consultar resultados de laboratorio en la intranet del HIGA a partir de
 5. **Ver resultados descargados** abre la planilla.
    Mantenerlo apretado guarda `textos_informes_higa.txt` con el texto leído de cada informe (sirve para revisar la lectura; se borra al cerrar la app).
 
-Al abrir y al cerrar la app se borra todo lo descargado (PDF, planilla, diagnósticos).
+Al abrir y al cerrar la app se borran los PDF y los diagnósticos. Las planillas quedan en Descargas
+(`resultados_higa_dd-mm-aaaa_hh-mm.xlsx`) y se borran solas a los 30 días.
 
 ## Archivos del código (`higa/app/src/main/java/com/higa/resultados/`)
 | Archivo | Qué hace |

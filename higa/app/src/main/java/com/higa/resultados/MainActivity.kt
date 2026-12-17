@@ -57,7 +57,8 @@ import java.util.Locale
  *     toca PDF, lee el informe y lo borra.
  *  3. Los resultados se juntan en la planilla Descargas/resultados_higa_<fecha_hora>.xlsx.
  *  4. Al terminar se abre el correo con la planilla adjunta.
- *  5. Al cerrar (y al abrir) la app se borra todo lo descargado.
+ *  5. Al cerrar (y al abrir) la app se borran los PDF y los datos de la sesión. Las planillas quedan
+ *     en Descargas y se borran solas a los 30 días.
  *
  * El archivo está ordenado en secciones:
  *  - Pantalla y botones
@@ -178,7 +179,7 @@ class MainActivity : ComponentActivity() {
         web.loadUrl(URL_BUSQUEDA)
 
         // Botón "atrás": cierra el informe abierto. Para salir pide confirmación,
-        // porque al cerrar la app se borran la planilla y los resultados.
+        // así no se corta una consulta sin querer.
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (ventanaInforme.visibility == View.VISIBLE) cerrarVentanaInforme() else confirmarSalida()
@@ -202,7 +203,7 @@ class MainActivity : ComponentActivity() {
     private fun confirmarSalida() {
         AlertDialog.Builder(this)
             .setTitle("¿Salir de HIGA Resultados?")
-            .setMessage("Al salir se borran la planilla y los resultados descargados. Si todavía no los mandaste por mail, tocá Quedarme.")
+            .setMessage("La planilla queda guardada en Descargas (se borra sola a los ${ArchivoResultados.DIAS_GUARDADA} días).")
             .setPositiveButton("Salir") { _, _ -> finish() }
             .setNegativeButton("Quedarme", null)
             .show()
@@ -1419,7 +1420,8 @@ class MainActivity : ComponentActivity() {
 
     /** Abre la planilla en una app de planillas del celular. */
     private fun verResultados() {
-        val uri = ultimoCsv ?: guardarCsv()
+        // Si la app se volvió a abrir, muestra la última planilla guardada en Descargas.
+        val uri = ultimoCsv ?: guardarCsv() ?: ArchivoResultados.ultima(this)
         if (uri == null) {
             aviso("Todavía no hay resultados descargados")
             return
@@ -1602,7 +1604,7 @@ class MainActivity : ComponentActivity() {
     //  LIMPIEZA Y DIAGNÓSTICO
     // =====================================================================
 
-    /** Borra todo lo que creó la app: PDF, planilla, diagnósticos y datos de la sesión. */
+    /** Borra lo que creó la app (PDF, diagnósticos, datos de la sesión) y las planillas de más de 30 días. */
     private fun limpiarTodo() {
         // PDF descargados por la app.
         try {
@@ -1628,7 +1630,7 @@ class MainActivity : ComponentActivity() {
             e.printStackTrace()
         }
 
-        ArchivoResultados.borrar(this)
+        ArchivoResultados.borrarViejas(this)
         ultimoCsv = null
         datos.edit().clear().apply()
         getSharedPreferences("pdf_descargados", MODE_PRIVATE).edit().clear().apply() // de versiones viejas
