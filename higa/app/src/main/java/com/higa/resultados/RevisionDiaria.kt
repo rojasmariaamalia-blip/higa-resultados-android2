@@ -2,6 +2,9 @@ package com.higa.resultados
 
 import android.app.ActivityOptions
 import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -34,6 +37,9 @@ object RevisionDiaria {
     private const val PREFERENCIAS = "revision_diaria"
     private const val CODIGO_ALARMA = 3001
     private const val CODIGO_PRUEBA = 3002
+    private const val CODIGO_ABRIR = 3003
+    private const val CANAL_ALARMA = "revision_alarma"
+    const val AVISO_ALARMA = 5
 
     /** Un DNI pendiente de la hoja y desde qué fecha buscarlo. */
     data class Pendiente(val dni: String, val desde: String)
@@ -90,7 +96,7 @@ object RevisionDiaria {
     }
 
     /** Abre la app en modo revisión (también con el celular bloqueado). */
-    private fun intentoDeApertura(context: Context, codigo: Int): PendingIntent {
+    private fun intentoDeApertura(context: Context, codigo: Int = CODIGO_ABRIR): PendingIntent {
         val abrir = Intent(context, MainActivity::class.java).apply {
             putExtra(EXTRA, true)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -107,6 +113,89 @@ object RevisionDiaria {
         )
     }
 
+    /**
+     * Lo que hace la alarma: avisa a [AlSonar], que abre la app. Así funciona igual que un
+     * despertador aunque la app lleve horas en segundo plano y el celular esté bloqueado.
+     */
+    private fun intentoDeAlarma(context: Context, codigo: Int): PendingIntent = PendingIntent.getBroadcast(
+        context, codigo, Intent(context, AlSonar::class.java).putExtra("prueba", codigo == CODIGO_PRUEBA),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+
+    /**
+     * Suena la alarma: abre la app con una notificación de pantalla completa (como un despertador:
+     * Android la muestra aunque el celular esté bloqueado) y además intenta abrirla directo.
+     * Deja programada la próxima, por si la app no llegara a abrirse.
+     */
+    class AlSonar : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            prefs(context).edit().putLong("ultima_alarma", System.currentTimeMillis()).apply()
+            if (!intent.getBooleanExtra("prueba", false)) programar(context, desdeManiana = true)
+            if (!activa(context)) return
+            avisoDePantallaCompleta(context)
+            try {
+                context.startActivity(Intent(context, MainActivity::class.java).apply {
+                    putExtra(EXTRA, true)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                })
+            } catch (_: Exception) {
+                // Si Android no deja abrirla directo, la abre la notificación de pantalla completa.
+            }
+        }
+    }
+
+    private fun avisoDePantallaCompleta(context: Context) {
+        val gestor = context.getSystemService(NotificationManager::class.java) ?: return
+        gestor.createNotificationChannel(
+            NotificationChannel(CANAL_ALARMA, "Revisión diaria (abre la app)", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Abre la app a las 6 para revisar la hoja de pendientes"
+                setSound(null, null)
+            }
+        )
+        val abrir = intentoDeApertura(context)
+        val aviso = Notification.Builder(context, CANAL_ALARMA)
+            .setSmallIcon(android.R.drawable.ic_popup_sync)
+            .setContentTitle("Revisión diaria HIGA")
+            .setContentText("Revisando la hoja de pendientes… Tocá si no se abrió la app.")
+            .setCategory(Notification.CATEGORY_ALARM)
+            .setFullScreenIntent(abrir, true)
+            .setContentIntent(abrir)
+            .setAutoCancel(true)
+            .setTimeoutAfter(30 * 60_000L)
+            .build()
+        try {
+            gestor.notify(AVISO_ALARMA, aviso)
+        } catch (_: SecurityException) {
+            // Sin permiso de notificaciones: queda solo el intento de abrirla directo.
+        }
+    }
+
+    /** La app se abrió para la revisión: anota la hora y saca la notificación de la alarma. */
+    fun seAbrio(context: Context) {
+        prefs(context).edit().putLong("ultima_apertura", System.currentTimeMillis()).apply()
+        context.getSystemService(NotificationManager::class.java)?.cancel(AVISO_ALARMA)
+    }
+
+    /** "Última alarma: jue 18/12 06:00 · la app se abrió ✔" (para ver si anduvo). */
+    fun textoUltimaVez(context: Context): String {
+        val alarma = prefs(context).getLong("ultima_alarma", 0)
+        if (alarma == 0L) return ""
+        val apertura = prefs(context).getLong("ultima_apertura", 0)
+        val formato = SimpleDateFormat("EEE dd/MM HH:mm", Locale("es", "AR"))
+        val abrio = apertura >= alarma && apertura - alarma < 30 * 60_000L
+        return "Última alarma: ${formato.format(Date(alarma))} · " +
+            (if (abrio) "la app se abrió ✔" else "la app NO se abrió ⚠ (revisá los permisos de abajo)")
+    }
+
+    /** ¿Android deja mostrar la app en pantalla completa con el celular bloqueado? (Android 14 o más). */
+    fun puedePantallaCompleta(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+            context.getSystemService(NotificationManager::class.java)?.canUseFullScreenIntent() == true
+
+    /** ¿El ahorro de batería deja tranquila a la app? */
+    fun sinAhorroDeBateria(context: Context): Boolean =
+        context.getSystemService(android.os.PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
+
     /** ¿Android deja programar alarmas a horario exacto? (en Android 12 puede pedir permiso). */
     fun puedeProgramar(context: Context): Boolean {
         val alarmas = context.getSystemService(AlarmManager::class.java) ?: return false
@@ -114,24 +203,28 @@ object RevisionDiaria {
     }
 
     /** Programa la próxima revisión (si está activa). Se llama al abrir la app, al reiniciar el celular y tras cada revisión. */
-    fun programar(context: Context) {
+    fun programar(context: Context, desdeManiana: Boolean = false) {
         if (!activa(context) || !puedeProgramar(context)) return
         val alarmas = context.getSystemService(AlarmManager::class.java) ?: return
-        val cuando = proximaVez().timeInMillis
-        val operacion = intentoDeApertura(context, CODIGO_ALARMA)
-        alarmas.setAlarmClock(AlarmManager.AlarmClockInfo(cuando, operacion), operacion)
+        // Recién sonó la de hoy: la próxima es desde dentro de un rato (no la misma).
+        val desde = Calendar.getInstance().apply { if (desdeManiana) add(Calendar.MINUTE, 5) }
+        val cuando = proximaVez(desde).timeInMillis
+        alarmas.cancel(intentoDeApertura(context, CODIGO_ALARMA)) // la de versiones anteriores
+        alarmas.setAlarmClock(AlarmManager.AlarmClockInfo(cuando, intentoDeApertura(context)), intentoDeAlarma(context, CODIGO_ALARMA))
     }
 
     /** Para probar: una revisión dentro de [minutos] minutos (no cambia la de las 6). */
     fun programarPrueba(context: Context, minutos: Int) {
         val alarmas = context.getSystemService(AlarmManager::class.java) ?: return
         val cuando = System.currentTimeMillis() + minutos * 60_000L
-        val operacion = intentoDeApertura(context, CODIGO_PRUEBA)
-        alarmas.setAlarmClock(AlarmManager.AlarmClockInfo(cuando, operacion), operacion)
+        alarmas.setAlarmClock(AlarmManager.AlarmClockInfo(cuando, intentoDeApertura(context)), intentoDeAlarma(context, CODIGO_PRUEBA))
     }
 
     private fun cancelar(context: Context) {
-        context.getSystemService(AlarmManager::class.java)?.cancel(intentoDeApertura(context, CODIGO_ALARMA))
+        val alarmas = context.getSystemService(AlarmManager::class.java) ?: return
+        alarmas.cancel(intentoDeAlarma(context, CODIGO_ALARMA))
+        // La alarma de versiones anteriores (abría la app directo).
+        alarmas.cancel(intentoDeApertura(context, CODIGO_ALARMA))
     }
 
     /** Al reiniciar el celular o actualizar la app, las alarmas se borran: se vuelven a programar. */

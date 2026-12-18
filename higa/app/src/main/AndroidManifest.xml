@@ -11,6 +11,10 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- "Mostrar sobre otras apps": Android deja que la alarma abra la app aunque esté en segundo plano. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Como un despertador: la alarma abre la app en pantalla completa con el celular bloqueado. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- Para pedir que el ahorro de batería no frene la revisión de las 6. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!--
         allowBackup="false": la app maneja datos de pacientes y credenciales,
@@ -33,6 +37,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Suena la alarma de la revisión diaria: abre la app. -->
+        <receiver
+            android:name=".RevisionDiaria$AlSonar"
+            android:exported="false" />
 
         <!-- Al prender el celular o actualizar la app se vuelve a programar la revisión diaria. -->
         <receiver

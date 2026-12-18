@@ -190,6 +190,7 @@ class MainActivity : ComponentActivity() {
         RevisionDiaria.programar(this)
         if (intent?.getBooleanExtra(RevisionDiaria.EXTRA, false) == true) {
             intent.removeExtra(RevisionDiaria.EXTRA)
+            RevisionDiaria.seAbrio(this)
             iniciarRevisionDiaria()
         }
     }
@@ -197,7 +198,10 @@ class MainActivity : ComponentActivity() {
     /** La alarma abre la app que ya estaba abierta: llega acá. */
     override fun onNewIntent(nuevo: Intent) {
         super.onNewIntent(nuevo)
-        if (nuevo.getBooleanExtra(RevisionDiaria.EXTRA, false)) iniciarRevisionDiaria()
+        if (nuevo.getBooleanExtra(RevisionDiaria.EXTRA, false)) {
+            RevisionDiaria.seAbrio(this)
+            iniciarRevisionDiaria()
+        }
     }
 
     private fun confirmarSalida() {
@@ -954,7 +958,8 @@ class MainActivity : ComponentActivity() {
         fun mostrarEstado() {
             info.text = if (RevisionDiaria.activa(this)) {
                 "Activa ✔ Próxima revisión: ${RevisionDiaria.textoProximaVez()}.\n" +
-                    "De lunes a viernes a las 6 la app se abre sola, revisa los DNI de la hoja y manda la planilla por mail."
+                    "De lunes a viernes a las 6 la app se abre sola, revisa los DNI de la hoja y manda la planilla por mail." +
+                    RevisionDiaria.textoUltimaVez(this).let { if (it.isEmpty()) "" else "\n\n$it" }
             } else {
                 "Desactivada. Pegá el enlace del Apps Script de la hoja (termina en /exec) y el mail, y tocá Activar."
             }
@@ -978,6 +983,32 @@ class MainActivity : ComponentActivity() {
                 startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             }
         }
+        val pantallaCompleta = Button(this).apply {
+            text = "Permitir que se abra con el celular bloqueado"
+            visibility = if (RevisionDiaria.puedePantallaCompleta(this@MainActivity)) View.GONE else View.VISIBLE
+            setOnClickListener {
+                aviso("Activá \"Notificaciones de pantalla completa\" para HIGA Resultados")
+                try {
+                    startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName")))
+                } catch (_: Exception) {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                }
+            }
+        }
+        val bateria = Button(this).apply {
+            text = "Que el ahorro de batería no la frene"
+            visibility = if (RevisionDiaria.sinAhorroDeBateria(this@MainActivity)) View.GONE else View.VISIBLE
+            setOnClickListener {
+                try {
+                    @SuppressLint("BatteryLife")
+                    val pedir = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+                    startActivity(pedir)
+                } catch (_: Exception) {
+                    aviso("Buscá HIGA Resultados en Batería y elegí \"Sin restricciones\"")
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                }
+            }
+        }
         val probar = Button(this).apply {
             text = "Probar en 2 minutos"
             setOnClickListener {
@@ -985,7 +1016,7 @@ class MainActivity : ComponentActivity() {
                     aviso("Primero tocá Activar")
                 } else {
                     RevisionDiaria.programarPrueba(this@MainActivity, 2)
-                    aviso("Listo: bloqueá el celular. En 2 minutos la app se abre sola y hace la revisión.")
+                    aviso("Listo: salí de la app, abrí otra y bloqueá el celular. En 2 minutos la app se abre sola y hace la revisión.")
                 }
             }
         }
@@ -996,6 +1027,8 @@ class MainActivity : ComponentActivity() {
             addView(enlace)
             addView(mail)
             addView(permiso)
+            addView(pantallaCompleta)
+            addView(bateria)
             addView(probar)
         }
         val dialogo = AlertDialog.Builder(this)
