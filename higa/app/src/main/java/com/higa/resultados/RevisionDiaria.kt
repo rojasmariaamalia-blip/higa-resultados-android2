@@ -299,8 +299,7 @@ object RevisionDiaria {
         alTerminar: (JSONObject) -> Unit
     ) {
         Thread {
-            val respuesta = try {
-                val cuerpo = JSONObject()
+            val cuerpo = JSONObject()
                     .put("k", clave(context))
                     .put("completos", JSONArray().apply {
                         completos.forEach { (dni, paciente) -> put(JSONObject().put("dni", dni).put("paciente", paciente)) }
@@ -309,12 +308,23 @@ object RevisionDiaria {
                     .put("mail", mail)
                     .put("asunto", asunto)
                     .put("texto", texto)
-                pedir(enlace(context), cuerpo.toString())
-            } catch (e: Exception) {
-                JSONObject().put("ok", false).put("error", "Sin conexión con la hoja (${e.message}).")
+            val respuesta = mandar(context, cuerpo)
+            // Sin internet: queda guardado y sale solo cuando vuelva la conexión.
+            if (respuesta.optBoolean("sinConexion")) {
+                EnvioPendiente.guardar(context, cuerpo, asunto)
+                respuesta.put("enEspera", true)
             }
             alTerminar(respuesta)
         }.start()
+    }
+
+    /** Manda a la hoja un pedido ya armado (también lo usan los reintentos sin conexión). */
+    fun mandar(context: Context, cuerpo: JSONObject): JSONObject = try {
+        pedir(enlace(context), cuerpo.put("k", clave(context)).toString())
+    } catch (e: java.io.IOException) {
+        JSONObject().put("ok", false).put("sinConexion", true).put("error", "Sin conexión a internet (${e.message}).")
+    } catch (e: Exception) {
+        JSONObject().put("ok", false).put("error", "Sin conexión con la hoja (${e.message}).")
     }
 
     fun hoy(): String = SimpleDateFormat("dd/MM/yyyy", Locale.US).format(Date())

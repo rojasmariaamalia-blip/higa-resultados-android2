@@ -43,6 +43,12 @@
             android:name=".RevisionDiaria$AlSonar"
             android:exported="false" />
 
+        <!-- Mails que esperan conexión a internet: Android los reintenta solo. -->
+        <service
+            android:name=".EnvioPendiente$Reintentar"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- Al prender el celular o actualizar la app se vuelve a programar la revisión diaria. -->
         <receiver
             android:name=".RevisionDiaria$AlArrancar"

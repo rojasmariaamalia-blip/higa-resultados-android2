@@ -186,6 +186,9 @@ class MainActivity : ComponentActivity() {
             }
         })
 
+        // Si quedó algún mail esperando conexión, lo intenta de nuevo.
+        EnvioPendiente.programar(this)
+
         // Deja programada la próxima revisión diaria (si está activa).
         RevisionDiaria.programar(this)
         if (intent?.getBooleanExtra(RevisionDiaria.EXTRA, false) == true) {
@@ -1219,7 +1222,10 @@ class MainActivity : ComponentActivity() {
         RevisionDiaria.enviarResultado(this, completos, nombrePlanilla, base64, mail, asunto, texto) { r ->
             runOnUiThread {
                 val ok = r.optBoolean("ok")
-                val (titulo, resumen) = if (ok) {
+                val (titulo, resumen) = if (r.optBoolean("enEspera")) {
+                    "Revisión diaria: falta internet para mandar el mail" to
+                        "Ahora no hay conexión a internet. El mail, la planilla y los ${completos.size} DNI completos quedan en espera y salen solos apenas vuelva la conexión."
+                } else if (ok) {
                     "Revisión diaria: ${completos.size} completo(s)" to
                         "${r.optInt("movidos")} DNI pasaron a \"Completos\" en la hoja; $siguen siguen pendientes." +
                         (if (r.optBoolean("mail")) " La planilla llegó por mail a $mail." else "") +
@@ -1513,7 +1519,10 @@ class MainActivity : ComponentActivity() {
         estado.text = "Enviando el mail a $mail…"
         RevisionDiaria.enviarResultado(this, completos, nombrePlanilla, base64, mail, asunto, cuerpo) { r ->
             runOnUiThread {
-                if (r.optBoolean("ok") && r.optBoolean("mail")) {
+                if (r.optBoolean("enEspera")) {
+                    estado.text = "Ahora no hay internet: el mail queda en espera y sale solo apenas vuelva la conexión (te aviso con una notificación). La planilla está en Descargas."
+                    aviso("Sin internet: el mail sale solo cuando vuelva la conexión")
+                } else if (r.optBoolean("ok") && r.optBoolean("mail")) {
                     val movidos = r.optInt("movidos")
                     val hoja = if (movidos > 0) " · $movidos DNI pasaron a \"Completos\" en la hoja" else ""
                     estado.text = "Mail enviado a $mail ✔ (planilla $nombrePlanilla)$hoja"
